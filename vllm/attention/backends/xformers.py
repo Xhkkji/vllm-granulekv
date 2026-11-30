@@ -1039,7 +1039,8 @@ class XFormersImpl(AttentionImpl[XFormersMetadata]):
             query.view(-1, self.num_heads, self.head_size), key_cache,
             value_cache, tables, lens, max(lengths), self.kv_cache_dtype,
             self.num_kv_heads, self.scale, None, layer._k_scale, layer._v_scale)
-        policy = get_sparse_kv_policy()
+        policy = (get_sparse_kv_policy()
+                  if envs.VLLM_GRANULEKV_SPARSE_CONSUMER_ENABLE else None)
         if policy is not None:
             layer_index = self._layer_index_from_name(layer.layer_name)
             for index, (rid, row) in enumerate(zip(ids, rows)):
@@ -1619,9 +1620,10 @@ class XFormersImpl(AttentionImpl[XFormersMetadata]):
                     layer._v_scale,
                 )
 
-        if (envs.VLLM_GRANULEKV_HOST_BACKING_ENABLE
-                or envs.VLLM_GRANULEKV_SPARSE_DYNAMIC_RESTORE_ENABLE
-                or envs.VLLM_GRANULEKV_SPARSE_RESIDENT_ENABLE):
+        if (envs.VLLM_GRANULEKV_SPARSE_DYNAMIC_RESTORE_ENABLE
+                or envs.VLLM_GRANULEKV_SPARSE_RESIDENT_ENABLE
+                or (envs.VLLM_GRANULEKV_HOST_BACKING_ENABLE
+                    and envs.VLLM_GRANULEKV_SPARSE_CONSUMER_ENABLE)):
             policy = get_sparse_kv_policy()
             seal = getattr(policy, "update_history_representatives", None)
             request_ids = get_active_layer_request_ids()

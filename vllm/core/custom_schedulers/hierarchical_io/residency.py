@@ -357,6 +357,8 @@ class PrefetchResidencyDirectory:
             selected_by_request[request.seq_group_id] = current
             if len(request_ids) == 1:
                 selected = current
+        if all(blocks is None for blocks in selected_by_request.values()):
+            return None
         if len(request_ids) == 1:
             return selected
         return selected_by_request

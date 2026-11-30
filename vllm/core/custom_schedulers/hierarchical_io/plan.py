@@ -414,12 +414,16 @@ def uses_host_kv_writeback() -> bool:
 
 
 def uses_bounded_gpu_slots() -> bool:
-    """The existing sparse host-backed path owns layer-local physical slots."""
+    """GranuleKV Sparse and full-history Dense own layer-local physical slots."""
     import vllm.envs as envs
-    return (envs.VLLM_GRANULEKV_HOST_BACKING_ENABLE
-            and envs.VLLM_GRANULEKV_SPARSE_DYNAMIC_RESTORE_ENABLE
-            and envs.VLLM_GRANULEKV_SPARSE_GPU_SELECT_ENABLE
-            and envs.VLLM_GRANULEKV_SPARSE_SELECTED_BLOCKS_ENABLE)
+    return (envs.VLLM_GRANULEKV_HOST_BACKING_ENABLE and (
+        (envs.VLLM_GRANULEKV_SPARSE_DYNAMIC_RESTORE_ENABLE
+         and envs.VLLM_GRANULEKV_SPARSE_GPU_SELECT_ENABLE
+         and envs.VLLM_GRANULEKV_SPARSE_SELECTED_BLOCKS_ENABLE)
+        or (envs.VLLM_GRANULEKV_ENABLE
+            and envs.VLLM_GRANULEKV_HIERARCHICAL_IO_ENABLE
+            and envs.VLLM_GRANULEKV_LAYER_WORKING_SET_ENABLE
+            and not envs.VLLM_GRANULEKV_SPARSE_CONSUMER_ENABLE)))
 
 
 def get_layer_working_set_regions(

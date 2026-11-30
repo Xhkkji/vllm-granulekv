@@ -23,6 +23,7 @@ from vllm.core.custom_schedulers.hierarchical_io import (
     register_sparse_restore_context, select_actual_sparse_blocks_device,
     select_actual_sparse_prefix_blocks)
 from vllm.core.custom_schedulers.hierarchical_io.plan import uses_host_kv_writeback
+from vllm.core.custom_schedulers.hierarchical_io.sparse_policy import SparseKVActualSelection
 from vllm.core.custom_schedulers.hierarchical_io.residency import (
     HostKVBlockKey, SharedHostKVDirectory)
 from vllm.attention.ops.sparse_kv import (
@@ -60,7 +61,6 @@ class _PendingHostCopy:
     destination: int
     event: object
     prefetched: bool
-    host_key: Optional[HostKVBlockKey] = None
 
 
 @dataclass
@@ -169,6 +169,10 @@ class Worker(LocalOrDistributedWorkerBase):
             Tuple[int, int, int], Tuple[str, object]] = {}
         self._pending_h2d_transfers: Dict[
             Tuple[int, str, int, int], _PendingHostCopy] = {}
+        # Actual DMA submissions own source leases; consumer records above
+        # retain only their GPU dependency and generation checks.
+        self._inflight_h2d_sources: List[
+            Tuple[int, object, Tuple[HostKVBlockKey, ...]]] = []
         self._gpu_transfer_regions: Dict[
             Tuple[int, str], Tuple[str, Tuple[int, int],
                                    Tuple[Tuple[int, int], ...]]] = {}
@@ -628,11 +632,13 @@ class Worker(LocalOrDistributedWorkerBase):
             if (envs.VLLM_ATTENTION_BACKEND != "XFORMERS"
                     or not self.cache_config.enable_prefix_caching):
                 raise ValueError("bounded KV requires XFormers and prefix caching")
-            self._gpu_working_set_bound = get_sparse_kv_policy().working_set_bound(
-                self.model_config.get_num_attention_heads(self.parallel_config),
-                envs.VLLM_GRANULEKV_SPARSE_BLOCK_BUDGET,
-                self.scheduler_config.max_num_batched_tokens,
-                self.cache_config.block_size)
+            self._gpu_working_set_bound = (
+                get_sparse_kv_policy().working_set_bound(
+                    self.model_config.get_num_attention_heads(self.parallel_config),
+                    envs.VLLM_GRANULEKV_SPARSE_BLOCK_BUDGET,
+                    self.scheduler_config.max_num_batched_tokens,
+                    self.cache_config.block_size)
+                if envs.VLLM_GRANULEKV_SPARSE_CONSUMER_ENABLE else 0)
             if num_gpu_blocks < self._gpu_working_set_bound:
                 raise ValueError(
                     f"GPU slot budget {num_gpu_blocks} is below required working-set "
@@ -1060,17 +1066,25 @@ class Worker(LocalOrDistributedWorkerBase):
             self._forget_host_staging(virtual_engine, retired)
         return events
 
-    def _poll_host_cache_uses(self, virtual_engine: int) -> None:
-        completed = {}
-        for key, pending in self._pending_h2d_transfers.items():
-            if key[0] != virtual_engine or pending.host_key is None:
+    def _poll_host_cache_uses(self, virtual_engine: int,
+                              completed: Optional[Dict[int, bool]] = None) -> None:
+        if completed is None:
+            completed = {}
+        index = 0
+        while index < len(self._inflight_h2d_sources):
+            ve, event, sources = self._inflight_h2d_sources[index]
+            if ve != virtual_engine:
+                index += 1
                 continue
-            if id(pending.event) not in completed:
-                completed[id(pending.event)] = pending.event.query()
-            if completed[id(pending.event)]:
-                self._host_kv_directory.finish_use(pending.host_key)
-                self._pending_h2d_transfers[key] = _PendingHostCopy(
-                    pending.destination, pending.event, pending.prefetched)
+            event_id = id(event)
+            if event_id not in completed:
+                completed[event_id] = event.query()
+            if not completed[event_id]:
+                index += 1
+                continue
+            for source in sources:
+                self._host_kv_directory.finish_use(source)
+            del self._inflight_h2d_sources[index]
 
     def _poll_gpu_to_host_backing(self, virtual_engine: int) -> None:
         completed = {}
@@ -1096,6 +1110,7 @@ class Worker(LocalOrDistributedWorkerBase):
         cache_engine = self.cache_engine[virtual_engine]
         self._poll_gpu_to_host_backing(virtual_engine)
         bounded_slots = self._uses_bounded_slots()
+        dense_writeback = not envs.VLLM_GRANULEKV_SPARSE_CONSUMER_ENABLE
         to_copy = {}
         host_state = {}
         consumers = {}
@@ -1122,7 +1137,13 @@ class Worker(LocalOrDistributedWorkerBase):
             consumed = get_active_sparse_kv_blocks() if selections is None else selections[request_id]
             if isinstance(consumed, SparseKVLayerSelection):
                 consumed = consumed.block_indices
-            if not envs.VLLM_GRANULEKV_HOST_BACKING_ENABLE:
+            if dense_writeback and envs.VLLM_GRANULEKV_HOST_BACKING_ENABLE:
+                # Full-history Dense keeps its KV in independent layer regions.
+                # Fence every consumed slot, but stage only this step's writes.
+                for destination in (table.values() if bounded_slots else forward_table):
+                    self._gpu_region_release_events[self._gpu_slot_key(
+                        virtual_engine, layer_index, destination)] = (request_id, released)
+            if dense_writeback or not envs.VLLM_GRANULEKV_HOST_BACKING_ENABLE:
                 candidate_blocks = dirty
             elif consumed is None:
                 candidate_blocks = range(len(forward_table))
@@ -1131,15 +1152,27 @@ class Worker(LocalOrDistributedWorkerBase):
                     (request_id,), layer_index)
                 # Unused first-window predictions may still lack host backing.
                 predicted = () if state is None else state.predicted_prefix_blocks
-                candidate_blocks = sorted(set(consumed).union(dirty, predicted, resident))
+                candidate_blocks = set(consumed).union(dirty, predicted, resident)
+            used = (set(candidate_blocks) if consumed is None else
+                    set(consumed).union(dirty))
+            # Request-level backing state is pinned by its owner. Historical
+            # hits need no repeated canonical lookup; current users still
+            # publish their physical usage fence below.
+            candidate_blocks = sorted(
+                block for block in candidate_blocks
+                if block in used or not (
+                    (*prefix, block) not in self._host_failed_blocks and (
+                        (*prefix, block) in self._host_ready_blocks
+                        or (*prefix, block) in self._host_staged_blocks
+                        or (*prefix, block) in self._pending_gpu_to_host)))
             for block in candidate_blocks:
                 destination = (table.get(block, -1) if bounded_slots
                                else table[block])
                 key = (*prefix, block)
                 owner = self._gpu_destination_owners.get(
                     self._gpu_slot_key(virtual_engine, layer_index, destination))
-                shared = self._shared_gpu_entry(
-                    virtual_engine, request_id, layer_index, block, destination)
+                shared = (None if owner == key else self._shared_gpu_entry(
+                    virtual_engine, request_id, layer_index, block, destination))
                 if (resident.get(block) == destination
                         and (owner == key or (shared is not None
                                               and shared.state == AsyncKVTransferState.READY))):
@@ -1147,8 +1180,14 @@ class Worker(LocalOrDistributedWorkerBase):
             if not candidates:
                 continue
             for key, destination in candidates.items():
-                self._gpu_region_release_events[self._gpu_slot_key(
-                    virtual_engine, layer_index, destination)] = (request_id, released)
+                if key[3] in used:
+                    self._gpu_region_release_events[self._gpu_slot_key(
+                        virtual_engine, layer_index, destination)] = (request_id, released)
+                if key[3] not in dirty and key not in self._host_failed_blocks and (
+                        key in self._host_ready_blocks
+                        or key in self._host_staged_blocks
+                        or key in self._pending_gpu_to_host):
+                    continue
                 host_key = self._host_cache_key(virtual_engine, request_id, key[3])
                 consumers.setdefault(host_key, set()).add((virtual_engine, request_id))
                 if key[3] in dirty:
@@ -1174,7 +1213,14 @@ class Worker(LocalOrDistributedWorkerBase):
                 raise RuntimeError("host staging failed before KV backing")
         mapping_pairs = []
         cache_keys = {}
+        release_events = [released]
+        seen_events = {id(released)}
         for host_key, (key, destination) in to_copy.items():
+            fence = self._gpu_region_release_events.get(self._gpu_slot_key(
+                virtual_engine, layer_index, destination))
+            if fence is not None and id(fence[1]) not in seen_events:
+                release_events.append(fence[1])
+                seen_events.add(id(fence[1]))
             for owner in consumers[host_key]:
                 host_slot = self._host_kv_directory.acquire(host_key, owner)
             self._host_kv_directory.begin_load(host_key, (layer_index,))
@@ -1184,7 +1230,7 @@ class Worker(LocalOrDistributedWorkerBase):
                                device="cpu")
         submit_started = time.perf_counter()
         ready = cache_engine.copy_gpu_blocks_to_host_async(
-            layer_index, mapping, (released,))
+            layer_index, mapping, tuple(release_events))
         self._host_stats["gpu_to_host_submit_ms"] += (
             time.perf_counter() - submit_started) * 1000
         block_bytes = (CacheEngine.get_cache_block_size(
@@ -1219,15 +1265,13 @@ class Worker(LocalOrDistributedWorkerBase):
             if request_ids:
                 self._poll_host_transfers(virtual_engine, request_ids)
             if uses_host_kv_writeback():
+                self._poll_host_cache_uses(virtual_engine)
                 self._poll_gpu_to_host_backing(virtual_engine)
                 pending_copies = False
                 for key, pending in tuple(self._pending_h2d_transfers.items()):
                     if key[:2] != (virtual_engine, seq_group_id):
                         continue
                     if pending.event.query():
-                        if pending.host_key is not None:
-                            self._host_kv_directory.finish_use(
-                                pending.host_key)
                         del self._pending_h2d_transfers[key]
                     else:
                         pending_copies = True
@@ -1411,12 +1455,11 @@ class Worker(LocalOrDistributedWorkerBase):
                         self._gpu_slot_key(virtual_engine, layer_index, slot))
                     if fence is None:
                         continue
+                    self._poll_host_cache_uses(virtual_engine)
                     # Preserve the physical fence for the next copy or write.
                     for key, pending in pending_copies:
                         if pending is not None:
                             del self._pending_h2d_transfers[key]
-                            if pending.host_key is not None:
-                                self._host_kv_directory.finish_use(pending.host_key)
                         self._pop_gpu_resident(key)
                         self._unbind_gpu_slot(key[:3], key[3])
                         if envs.VLLM_GRANULEKV_SPARSE_VALIDATION_MODE != "off":
@@ -1565,8 +1608,9 @@ class Worker(LocalOrDistributedWorkerBase):
                 if entry is not None and entry.producer_request_id == request.request_id:
                     missing.append(identity)
                     continue
-                if entry is None and (self._host_kv_directory.ready(host_key, (layer,))
-                        or self._host_kv_directory.loading(host_key, layer)):
+                if (entry is None and envs.VLLM_GRANULEKV_SPARSE_CONSUMER_ENABLE
+                        and (self._host_kv_directory.ready(host_key, (layer,))
+                        or self._host_kv_directory.loading(host_key, layer))):
                     self._host_kv_directory.acquire(host_key, (virtual_engine, request.seq_group_id))
                     entry = _SharedGPUBlock(destination, "", request.seq_group_id,
                                             host_key=host_key)
@@ -1599,6 +1643,8 @@ class Worker(LocalOrDistributedWorkerBase):
         entry = self._shared_gpu_entry(virtual_engine, request.seq_group_id, layer, block)
         if entry is not None:
             return "gpu"
+        if not envs.VLLM_GRANULEKV_SPARSE_CONSUMER_ENABLE:
+            return "ssd"
         host_key = self._host_cache_key(virtual_engine, request.seq_group_id, block)
         if self._host_kv_directory.ready(host_key, (layer,)):
             return "host_ready"
@@ -1958,18 +2004,31 @@ class Worker(LocalOrDistributedWorkerBase):
                 indices = [key.logical_index for key in request.logical_blocks]
                 indices.extend(destination for _, destination
                                in request.host_block_mapping)
-                indices.extend(int(destination)
-                               for _, destination in mapping.tolist())
+                if envs.VLLM_GRANULEKV_SPARSE_CONSUMER_ENABLE:
+                    indices.extend(int(destination)
+                                   for _, destination in mapping.tolist())
                 prefix_limit = max(indices, default=-1) + 1
             if request.consumer_num_blocks is not None:
                 # Full-prefix /0 restore recomputes its final token. Its mutable
                 # tail block must use the existing request-local host key.
                 prefix_limit = min(prefix_limit, request.consumer_num_blocks - 1)
-            self._host_request_prefix_limits[
-                virtual_engine, request.seq_group_id] = max(
-                    int(prefix_limit),
-                    self._host_request_prefix_limits.get(
-                        (virtual_engine, request.seq_group_id), 0))
+            if not envs.VLLM_GRANULEKV_SPARSE_CONSUMER_ENABLE:
+                forward = self._backing_forward.get((virtual_engine, request.seq_group_id))
+                # Dense restores the complete prefix before its first forward.
+                # The final restored block may be recomputed (/0); establish
+                # its private identity before any DMA/shared binding, not later.
+                if request.consumer_num_blocks is None and forward is None:
+                    prefix_limit = max(0, prefix_limit - 1)
+                if forward is not None:
+                    prefix_limit = min(prefix_limit, forward[1] // self.cache_config.block_size)
+                self._host_request_prefix_limits.setdefault(
+                    (virtual_engine, request.seq_group_id), int(prefix_limit))
+            else:
+                self._host_request_prefix_limits[
+                    virtual_engine, request.seq_group_id] = max(
+                        int(prefix_limit),
+                        self._host_request_prefix_limits.get(
+                            (virtual_engine, request.seq_group_id), 0))
         if (self._uses_bounded_slots() and request.operation == AsyncKVTransferOperation.READ
                 and request.layer_range is not None
                 and request.layer_range[1] - request.layer_range[0] > 1):
@@ -2257,6 +2316,7 @@ class Worker(LocalOrDistributedWorkerBase):
         # A new prompt is published as one complete CPU-built index, after
         # every layer's SSD write has completed.
         if (envs.VLLM_GRANULEKV_HOST_BACKING_ENABLE
+                and envs.VLLM_GRANULEKV_SPARSE_CONSUMER_ENABLE
                 and request.sparse_page_index_key is not None and any(
                 block.logical_index < prefix for block in request.logical_blocks)):
             host_slots = tuple(
@@ -2640,6 +2700,8 @@ class Worker(LocalOrDistributedWorkerBase):
                 if entry is not None:
                     entry.state = AsyncKVTransferState.ERROR
             raise
+        self._inflight_h2d_sources.append(
+            (virtual_engine, ready, tuple(host_keys.values())))
         self._host_stats["host_gpu_submit_count"] += 1
         self._host_stats["host_gpu_copy_blocks"] += len(copies)
         block_bytes = (CacheEngine.get_cache_block_size(
@@ -2654,7 +2716,7 @@ class Worker(LocalOrDistributedWorkerBase):
                 self._retire_gpu_replica(old, destination)
             self._gpu_destination_owners[slot] = key
             self._pending_h2d_transfers[key] = _PendingHostCopy(
-                destination, ready, reason == "prefetch", host_keys[identity])
+                destination, ready, reason == "prefetch")
             if bounded and (identity in self._gpu_shared_blocks or key[3] <
                     self._host_request_prefix_limits.get((virtual_engine, key[1]), 0)):
                 entry = self._gpu_shared_blocks.get(identity)
@@ -2704,8 +2766,7 @@ class Worker(LocalOrDistributedWorkerBase):
             if pending.prefetched:
                 self._host_stats["host_gpu_prefetch_hits"] += 1
                 self._pending_h2d_transfers[key] = _PendingHostCopy(
-                    pending.destination, pending.event, False,
-                    pending.host_key)
+                    pending.destination, pending.event, False)
         self._mark_gpu_blocks_ready(virtual_engine, request_id, layer_index,
                                    ready_blocks, mapping)
         for block in ready_blocks:
@@ -2821,6 +2882,7 @@ class Worker(LocalOrDistributedWorkerBase):
                 completed[event_id] = event.query()
             return completed[event_id]
 
+        self._poll_host_cache_uses(virtual_engine, completed)
         for request_id in finished:
             self._host_prefetch_windows.pop((virtual_engine, request_id), None)
         for collection in (self._host_ready_blocks, self._host_staged_blocks, self._host_failed_blocks):
@@ -2890,9 +2952,7 @@ class Worker(LocalOrDistributedWorkerBase):
                 if self._gpu_destination_owners.get(slot) == key:
                     self._gpu_destination_owners.pop(slot)
                 if not host_writeback or copy_ready(pending.event):
-                    pending = self._pending_h2d_transfers.pop(key, None)
-                    if pending is not None and pending.host_key is not None:
-                        self._host_kv_directory.finish_use(pending.host_key)
+                    self._pending_h2d_transfers.pop(key, None)
         for key in tuple(self._gpu_pending_transfers):
             if (key[0] == virtual_engine
                     and self._gpu_pending_transfers[key][0] in finished):
@@ -2976,7 +3036,7 @@ class Worker(LocalOrDistributedWorkerBase):
                     self._host_prefetch_windows.pop(owner)
                 else:
                     self._host_prefetch_windows[owner] = (max(window[0], layer_index + 1), window[1])
-        if self._uses_bounded_slots() and envs.VLLM_GRANULEKV_SPARSE_DYNAMIC_RESTORE_ENABLE:
+        if self._uses_bounded_slots():
             return self._correct_bounded_batch(virtual_engine, request_ids, layer_index, query)
         if len(request_ids) <= 1:
             return self._correct_hierarchical_layer_one(
@@ -3266,11 +3326,15 @@ class Worker(LocalOrDistributedWorkerBase):
             length = end - computed
             state = self._prefetch_runtime.prediction_state((request_id,), layer_index)
             immutable = 0 if state is None else state.num_prefix_blocks
-            started = time.perf_counter()
-            actual = select_actual_sparse_blocks_device(
-                request_id, layer_index, query[offset:offset + length], immutable,
-                computed, end, size, envs.VLLM_GRANULEKV_SPARSE_BLOCK_BUDGET)
-            record_sparse_kv_actual_selection((time.perf_counter() - started) * 1000)
+            if envs.VLLM_GRANULEKV_SPARSE_CONSUMER_ENABLE:
+                started = time.perf_counter()
+                actual = select_actual_sparse_blocks_device(
+                    request_id, layer_index, query[offset:offset + length], immutable,
+                    computed, end, size, envs.VLLM_GRANULEKV_SPARSE_BLOCK_BUDGET)
+                record_sparse_kv_actual_selection((time.perf_counter() - started) * 1000)
+            else:
+                actual = SparseKVActualSelection(
+                    tuple(range((computed + size - 1) // size)), None)
             offset += length
             actuals[request_id] = actual
             working = tuple(sorted(set(actual.history_blocks).union(range(computed // size, (end + size - 1) // size))))
@@ -3359,7 +3423,8 @@ class Worker(LocalOrDistributedWorkerBase):
             if not compact:
                 slots = torch.tensor(slots, dtype=torch.int64, device=query.device)
             selections[request_id] = SparseKVLayerSelection(
-                working, actuals[request_id].attention, True, physical, slots,
+                working, actuals[request_id].attention,
+                envs.VLLM_GRANULEKV_SPARSE_CONSUMER_ENABLE, physical, slots,
                 compact_kv_length=((len(working) - 1) * size + (end - 1) % size + 1
                                    if compact else None))
         return SparseKVBatchLayerSelection(selections)
@@ -3451,9 +3516,8 @@ class Worker(LocalOrDistributedWorkerBase):
             layer_index,
             get_active_layer_sequence_lengths(),
             self.cache_config.block_size)
-        if (envs.VLLM_GRANULEKV_HOST_BACKING_ENABLE and not (
-                self._uses_bounded_slots()
-                and envs.VLLM_GRANULEKV_SPARSE_DYNAMIC_RESTORE_ENABLE)):
+        if (envs.VLLM_GRANULEKV_HOST_BACKING_ENABLE
+                and not self._uses_bounded_slots()):
             self._restore_live_backing(virtual_engine, request_ids, layer_index)
         self._log_prefetch_runtime_traces()
         if isinstance(sparse_kv_blocks, Mapping):
@@ -3482,24 +3546,27 @@ class Worker(LocalOrDistributedWorkerBase):
                 self._reserve_gpu_slots(virtual_engine, request_id, layer_index, current)
                 table = self._layer_block_mapping(virtual_engine, request_id,
                                                   layer_index)
-            # Sparse attention resolves its history after the query exists.
-            # Only an existing partial tail needs preservation before writes.
-            first = (0 if is_prompt and end - computed > 1 else
-                     state.num_prefix_blocks if state is not None else 0)
-            if (state is not None
-                    and envs.VLLM_GRANULEKV_SPARSE_DYNAMIC_RESTORE_ENABLE
-                    and ((is_prompt and end - computed > 1) or (
-                        envs.VLLM_GRANULEKV_SPARSE_GPU_SELECT_ENABLE
-                        and envs.VLLM_GRANULEKV_SPARSE_SELECTED_BLOCKS_ENABLE))):
-                first = computed // block_size
-            cached = tuple(range(first, (computed + block_size - 1) // block_size))
-            if self._uses_bounded_slots():
-                cached = ((computed // block_size,) if computed % block_size else ())
-            if state is None and envs.VLLM_GRANULEKV_SPARSE_RESIDENT_ENABLE:
-                cached = ()
-            self._restore_backing_blocks(
-                virtual_engine, request_id, layer_index, table, cached,
-                reason="partial_tail")
+            # Dense keeps full history resident; its bounded preparation below
+            # restores immutable misses from SSD, never from host backing.
+            if envs.VLLM_GRANULEKV_SPARSE_CONSUMER_ENABLE:
+                # Sparse attention resolves its history after the query exists.
+                # Only an existing partial tail needs preservation before writes.
+                first = (0 if is_prompt and end - computed > 1 else
+                         state.num_prefix_blocks if state is not None else 0)
+                if (state is not None
+                        and envs.VLLM_GRANULEKV_SPARSE_DYNAMIC_RESTORE_ENABLE
+                        and ((is_prompt and end - computed > 1) or (
+                            envs.VLLM_GRANULEKV_SPARSE_GPU_SELECT_ENABLE
+                            and envs.VLLM_GRANULEKV_SPARSE_SELECTED_BLOCKS_ENABLE))):
+                    first = computed // block_size
+                cached = tuple(range(first, (computed + block_size - 1) // block_size))
+                if self._uses_bounded_slots():
+                    cached = ((computed // block_size,) if computed % block_size else ())
+                if state is None and envs.VLLM_GRANULEKV_SPARSE_RESIDENT_ENABLE:
+                    cached = ()
+                self._restore_backing_blocks(
+                    virtual_engine, request_id, layer_index, table, cached,
+                    reason="partial_tail")
             for block in range(computed // block_size,
                                (end + block_size - 1) // block_size):
                 fence = self._take_gpu_region_release_event(
@@ -3540,6 +3607,15 @@ class Worker(LocalOrDistributedWorkerBase):
                     gpu_waits[shared.producer_request_id] = shared
                     continue
                 host_key = self._host_cache_key(virtual_engine, request_id, block)
+                if not envs.VLLM_GRANULEKV_SPARSE_CONSUMER_ENABLE:
+                    immutable = self._host_request_prefix_limits.get(
+                        (virtual_engine, request_id), 0)
+                    if block >= immutable:
+                        raise RuntimeError("Dense private KV lost GPU residency")
+                    if host_key not in ssd_identities:
+                        ssd_identities.add(host_key)
+                        ssd.append(block)
+                    continue
                 if host_key not in host_state:
                     host_state[host_key] = (
                         self._host_kv_directory.ready(host_key, (layer_index,)),
@@ -3707,6 +3783,13 @@ class Worker(LocalOrDistributedWorkerBase):
             self._backing_retired.discard(owner)
             computed = data.get_num_computed_tokens()
             previous = self._backing_forward.get(owner)
+            if (previous is None and not envs.VLLM_GRANULEKV_SPARSE_CONSUMER_ENABLE
+                    and owner in self._host_request_prefix_limits):
+                # The initial partially recomputed block is request-private,
+                # even when the SSD restore includes the complete prompt.
+                self._host_request_prefix_limits[owner] = min(
+                    self._host_request_prefix_limits[owner],
+                    computed // self.cache_config.block_size)
             if previous is not None and computed < previous[1]:
                 raise RuntimeError(
                     "host backing does not support request rewind; "
