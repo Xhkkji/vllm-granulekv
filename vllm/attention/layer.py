@@ -57,6 +57,11 @@ def _sparse_prefill_metadata(attn_metadata: Any) -> Any:
 def _observe_decode_query(layer_name: str, attn_metadata: Any,
                           query: torch.Tensor, num_heads: int,
                           head_size: int) -> None:
+    if (not envs.VLLM_GRANULEKV_SPARSE_DYNAMIC_RESTORE_ENABLE
+            and not envs.VLLM_GRANULEKV_SPARSE_CONSUMER_ENABLE):
+        from vllm.core.custom_schedulers.hierarchical_io.plan import uses_bounded_gpu_slots
+        if uses_bounded_gpu_slots():
+            return
     # Loading a policy is opt-in. This check is important for ordinary
     # multi-request decode batches, which must remain untouched.
     active_selections = get_active_sparse_kv_selections()
@@ -89,7 +94,10 @@ def _correct_decode_sparse_blocks(layer_name: str, attn_metadata: Any,
                                   query: torch.Tensor, num_heads: int,
                                   head_size: int) -> None:
     if not envs.VLLM_GRANULEKV_SPARSE_DYNAMIC_RESTORE_ENABLE:
-        return
+        from vllm.core.custom_schedulers.hierarchical_io.plan import uses_bounded_gpu_slots
+        if (envs.VLLM_GRANULEKV_SPARSE_CONSUMER_ENABLE
+                or not uses_bounded_gpu_slots()):
+            return
     layer_index = _layer_index_from_name(layer_name)
     if layer_index is None:
         return

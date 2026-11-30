@@ -17,6 +17,7 @@ def test_bounded_history_admission_and_clean_storage_lifecycle(monkeypatch):
     import vllm.core.block_manager as module
     from vllm.utils import Device
     monkeypatch.setattr(module, "uses_bounded_gpu_slots", lambda: True)
+    monkeypatch.setattr(module.envs, "VLLM_GRANULEKV_SPARSE_CONSUMER_ENABLE", True)
     monkeypatch.setattr(module.envs, "VLLM_GRANULEKV_HOST_BACKING_ENABLE", True)
     monkeypatch.setattr(module.envs, "VLLM_GRANULEKV_SPARSE_CPU_CACHE_BLOCKS", 128)
     manager = SelfAttnBlockSpaceManager(16, 4, 128, enable_caching=True)
@@ -54,6 +55,7 @@ def test_bounded_history_admission_and_clean_storage_lifecycle(monkeypatch):
 def test_bounded_history_admission_checks_host_not_gpu_capacity(monkeypatch):
     import vllm.core.block_manager as module
     monkeypatch.setattr(module, "uses_bounded_gpu_slots", lambda: True)
+    monkeypatch.setattr(module.envs, "VLLM_GRANULEKV_SPARSE_CONSUMER_ENABLE", True)
     monkeypatch.setattr(module.envs, "VLLM_GRANULEKV_SPARSE_CPU_CACHE_BLOCKS", 128)
     manager = SelfAttnBlockSpaceManager(16, 4, 128, enable_caching=True)
     fitting = create_seq_group(seq_prompt_len=2032, seq_output_lens=[0])
@@ -550,6 +552,7 @@ def test_sliding_window(block_size, prompt_len, num_slots_to_append,
 def test_bounded_batch_admission_accounts_for_loading_and_output(monkeypatch):
     import vllm.core.block_manager as module
     monkeypatch.setattr(module, "uses_bounded_gpu_slots", lambda: True)
+    monkeypatch.setattr(module.envs, "VLLM_GRANULEKV_SPARSE_CONSUMER_ENABLE", True)
     monkeypatch.setattr(module.envs, "VLLM_GRANULEKV_SPARSE_CPU_CACHE_BLOCKS", 64)
     manager = SelfAttnBlockSpaceManager(16, 10, 128, enable_caching=True)
     manager.bounded_working_set_blocks = 4
@@ -563,3 +566,36 @@ def test_bounded_batch_admission_accounts_for_loading_and_output(monkeypatch):
     manager.free(first.get_seqs()[0])
     assert manager._can_allocate_bounded(17, 4) == AllocStatus.OK
     assert manager._can_allocate_bounded(65, 0) == AllocStatus.NEVER
+
+
+@pytest.mark.parametrize('capacity,expected', [(6, AllocStatus.OK), (5, AllocStatus.LATER)])
+def test_dense_admission_counts_shared_prefix_and_private_growth(monkeypatch, capacity, expected):
+    from types import SimpleNamespace
+    import vllm.core.block_manager as module
+    monkeypatch.setattr(module, 'uses_bounded_gpu_slots', lambda: True)
+    monkeypatch.setattr(module.envs, 'VLLM_GRANULEKV_SPARSE_CONSUMER_ENABLE', False)
+    monkeypatch.setattr(module.envs, 'VLLM_GRANULEKV_SPARSE_CPU_CACHE_BLOCKS', 32)
+    manager = SelfAttnBlockSpaceManager(16, capacity, 32, enable_caching=True)
+    a, ag = create_dummy_prompt('1', prompt_length=64, block_size=16, max_tokens=16)
+    b, bg = create_dummy_prompt('2', prompt_length=64, block_size=16, max_tokens=16)
+    # Four SSD blocks: last block is private for /0 recomputation. Each request
+    # additionally reserves one generated block: union = 3 + 2 + 2 = 7.
+    hashes = module.compute_full_prefix_block_hashes(a.get_token_ids(), 16, a.extra_hash())
+    manager._bounded_capacities[a.seq_id] = (5, 0)
+    manager._prefix_restore_reservations['a'] = SimpleNamespace(
+        seq=a, source_blocks=tuple(SimpleNamespace(content_hash=h) for h in hashes))
+    manager.num_total_gpu_blocks = capacity + 1
+    assert manager.can_reserve_granulekv_prefix_restore(4, 0, seq_group=bg) == expected
+    manager._prefix_restore_reservations.clear()
+    # No trusted storage identity: identical token text alone must not share.
+    assert manager.can_reserve_granulekv_prefix_restore(4, 0, seq_group=bg) == AllocStatus.LATER
+
+
+def test_dense_full_history_cannot_use_sparse_admission_budget(monkeypatch):
+    import vllm.core.block_manager as module
+    monkeypatch.setattr(module, 'uses_bounded_gpu_slots', lambda: True)
+    monkeypatch.setattr(module.envs, 'VLLM_GRANULEKV_SPARSE_CONSUMER_ENABLE', False)
+    monkeypatch.setattr(module.envs, 'VLLM_GRANULEKV_SPARSE_CPU_CACHE_BLOCKS', 128)
+    manager = SelfAttnBlockSpaceManager(16, 4, 128, enable_caching=True)
+    _, group = create_dummy_prompt('1', prompt_length=128, block_size=16)
+    assert manager.can_allocate(group) == AllocStatus.NEVER

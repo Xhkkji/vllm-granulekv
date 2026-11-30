@@ -71,6 +71,7 @@ def _get_gpu_slot(worker, key):
 @pytest.fixture
 def worker(monkeypatch):
     monkeypatch.setattr(module.envs, "VLLM_GRANULEKV_HOST_BACKING_ENABLE", True)
+    monkeypatch.setattr(module.envs, "VLLM_GRANULEKV_SPARSE_CONSUMER_ENABLE", True)
     monkeypatch.setattr(module.envs, "VLLM_GRANULEKV_EVENT_FENCED_LAYER_REUSE_ENABLE", True)
     monkeypatch.setattr(module.envs, "VLLM_GRANULEKV_SPARSE_GPU_RESIDENCY_REUSE_ENABLE", True)
     monkeypatch.setattr(module.envs, "VLLM_GRANULEKV_SPARSE_CPU_CACHE_BLOCKS", 2304)
@@ -911,8 +912,49 @@ def test_dense_back_up_only_dirty_tail(dense_writeback):
     assert worker._host_ready_blocks == set()
 
 
-def test_dense_write_completion_does_not_index_absent_host_prefix(dense_writeback):
+@pytest.mark.parametrize("warm", [False, True])
+def test_resident_dense_stages_only_writes_and_fences_history(worker, monkeypatch, warm):
+    monkeypatch.setattr(module.envs, "VLLM_GRANULEKV_SPARSE_CONSUMER_ENABLE", False)
+    worker._host_kv_directory = SharedHostKVDirectory(8)
+    worker._backing_forward[0, "r"] = ((3, 4, 5), 33, 34, False)
+    worker.cache_engine[0].granulekv_connector.layout.num_gpu_regions = 28
+    for block, destination in enumerate((3, 4)):
+        key = (0, "r", 0, block)
+        worker._set_gpu_resident(key, destination)
+        worker._gpu_destination_owners[0, 0, destination] = key
+        if warm:
+            host_key = worker._host_cache_key(*key[:2], block)
+            worker._host_kv_directory.acquire(host_key, (0, "r"))
+            worker._host_kv_directory.begin_load(host_key, (0,))
+            worker._host_kv_directory.finish_load(host_key, (0,), True)
+    original_key = worker._host_cache_key
+    queried = []
+    def host_key(ve, rid, block):
+        queried.append(block)
+        assert block == 2, "immutable Dense history must not be classified for backing"
+        return original_key(ve, rid, block)
+    monkeypatch.setattr(worker, "_host_cache_key", host_key)
+    copies = []
+    completed = Fence()
+    worker.cache_engine[0].copy_gpu_blocks_to_host_async = (
+        lambda layer, mapping, fences: copies.append(mapping.tolist()) or completed)
+    attention = Fence()
+    worker._back_up_layer(0, ("r",), 0, attention)
+    assert len(copies) == 1 and len(copies[0]) == 1 and copies[0][0][0] == 5
+    assert queried and set(queried) == {2}
+    assert worker._gpu_resident_blocks[0, "r", 0] == {0: 3, 1: 4, 2: 5}
+    assert worker._gpu_region_release_events[0, 0, 3] == ("r", attention)
+    assert worker._gpu_region_release_events[0, 0, 4] == ("r", attention)
+    assert worker._gpu_region_release_events[0, 0, 5] == ("r", completed)
+    assert worker._pending_gpu_to_host == {(0, "r", 0, 2): completed}
+
+
+@pytest.mark.parametrize("host_backing", [False, True])
+def test_dense_write_completion_does_not_index_absent_host_prefix(
+        dense_writeback, monkeypatch, host_backing):
     worker = dense_writeback
+    monkeypatch.setattr(module.envs, "VLLM_GRANULEKV_HOST_BACKING_ENABLE", host_backing)
+    monkeypatch.setattr(module.envs, "VLLM_GRANULEKV_SPARSE_CONSUMER_ENABLE", False)
     worker._pending_host_writes[0, "write"] = SimpleNamespace(
         sparse_page_index_key="prefix", consumer_num_blocks=8,
         logical_blocks=(LogicalBlockKey(0, 7),))
@@ -2660,3 +2702,149 @@ def test_h2d_two_actual_copies_of_one_source_release_twice(worker):
     worker._poll_host_cache_uses(0)
     worker._poll_host_cache_uses(0)
     assert directory._entries[host].in_flight == 0
+
+
+def test_dense_allocator_remap_keeps_history_on_gpu_and_waits_write_fence(worker, monkeypatch):
+    monkeypatch.setattr(module.envs, "VLLM_GRANULEKV_SPARSE_CONSUMER_ENABLE", False)
+    worker._backing_forward = {(0, "a"): ((7, 9), 17, 18, False),
+                               (0, "b"): ((7, 10), 17, 18, False)}
+    events = [Fence(), Fence()]
+    worker._gpu_region_release_events = {(0, 0, 9): ("a", events[0]),
+                                         (0, 0, 10): ("b", events[1])}
+    waited = []
+    monkeypatch.setattr(torch.cuda, "current_stream", lambda: SimpleNamespace(wait_event=waited.append))
+    monkeypatch.setattr(worker, "_restore_backing_blocks", lambda *a, **kw: pytest.fail(
+        "resident Dense must not restore allocator-managed history from CPU"))
+    worker._restore_live_backing(0, ("a", "b"), 0)
+    assert waited == events
+    assert not worker._gpu_region_release_events
+
+
+def test_dense_prefix_identity_bound_uses_logical_indices_not_gpu_slots(worker, monkeypatch):
+    monkeypatch.setattr(module.envs, "VLLM_GRANULEKV_SPARSE_CONSUMER_ENABLE", False)
+    worker._backing_forward[0, 'r'] = ((-1, -1, -1), 32, 33, False)
+    worker._host_request_prefix_limits.clear()
+    monkeypatch.setattr(worker, "_register_gpu_transfer", lambda *a: None)
+    monkeypatch.setattr(worker, "_prepare_shared_gpu_request", lambda ve, req, mapping: (req, mapping))
+    engine = worker.cache_engine[0]
+    engine.submit_async_kv_transfer = lambda *a, **kw: AsyncKVTransferEvent("read", AsyncKVTransferState.PENDING)
+    request = AsyncKVTransferRequest(
+        request_id="read", seq_group_id="r", reservation_id="r",
+        operation=AsyncKVTransferOperation.READ, priority=AsyncKVTransferPriority.CRITICAL_READ,
+        block_mapping=((10, 4098),), logical_blocks=(LogicalBlockKey(0, 1),),
+        layer_range=(0, 1), sparse_page_index_key="prefix")
+    worker._submit_gpu_transfer(0, engine, request, torch.tensor(request.block_mapping))
+    assert worker._host_request_prefix_limits[0, "r"] == 2
+    assert worker._host_cache_key(0, "r", 2) == ("request:r", 2)
+
+
+def test_dense_recomputed_tail_stays_private_across_late_restore_windows(worker, monkeypatch):
+    from array import array
+    from vllm.sequence import SequenceData, SequenceGroupMetadata
+    from vllm import SamplingParams
+    monkeypatch.setattr(module.envs, "VLLM_GRANULEKV_SPARSE_CONSUMER_ENABLE", False)
+    worker._seq_group_metadata_cache = {}
+    data = SequenceData(array("l", range(32)))
+    data.update_num_computed_tokens(31)
+    metadata = SequenceGroupMetadata(
+        request_id="r", is_prompt=True, seq_data={0: data},
+        sampling_params=SamplingParams(max_tokens=32), block_tables={0: [7, 4098]},
+        token_chunk_size=1)
+    worker._host_request_prefix_limits[0, "r"] = 2
+    worker._prepare_host_backing_forward(SimpleNamespace(
+        virtual_engine=0, finished_requests_ids=[], seq_group_metadata_list=[metadata]))
+    assert worker._host_cache_key(0, "r", 0) == ("prefix", 0)
+    assert worker._host_cache_key(0, "r", 1) == ("request:r", 1)
+    monkeypatch.setattr(worker, "_register_gpu_transfer", lambda *a: None)
+    engine = worker.cache_engine[0]
+    engine.submit_async_kv_transfer = lambda *a, **kw: AsyncKVTransferEvent("late", AsyncKVTransferState.PENDING)
+    req = AsyncKVTransferRequest(
+        request_id="late", seq_group_id="r", reservation_id="r",
+        operation=AsyncKVTransferOperation.READ, priority=AsyncKVTransferPriority.CRITICAL_READ,
+        block_mapping=((10, 4098),), logical_blocks=(LogicalBlockKey(0, 1),),
+        layer_range=(4, 8), sparse_page_index_key="prefix")
+    worker._submit_gpu_transfer(0, engine, req, torch.tensor(req.block_mapping))
+    assert worker._host_request_prefix_limits[0, "r"] == 1
+    assert worker._host_cache_key(0, "r", 1) == ("request:r", 1)
+
+
+@pytest.mark.parametrize('order', [('a', 'b'), ('b', 'a')])
+def test_dense_full_batch_reuses_history_without_selector_or_cpu(worker, monkeypatch, order):
+    monkeypatch.setattr(module.envs, 'VLLM_GRANULEKV_SPARSE_CONSUMER_ENABLE', False)
+    monkeypatch.setattr(worker, '_uses_bounded_slots', lambda: True)
+    worker.cache_engine[0].num_gpu_blocks = 5
+    for i, rid in enumerate(('a', 'b')):
+        worker._host_request_prefix_keys[0, rid] = 'same'
+        worker._host_request_prefix_limits[0, rid] = 3
+        worker._backing_forward[0, rid] = ((-1,) * 4, 48, 49, False)
+    for block in range(3):
+        entry = module._SharedGPUBlock(block, '', 'a', state=AsyncKVTransferState.READY,
+                                      references={'a', 'b'})
+        worker._gpu_shared_blocks[worker._gpu_identity(0, 'a', 0, block)] = entry
+        for rid in ('a', 'b'):
+            worker._attach_shared_gpu(0, rid, 0, block, entry)
+    monkeypatch.setattr(module, 'select_actual_sparse_blocks_device',
+                        lambda *a: pytest.fail('Dense must not select sparse blocks'))
+    monkeypatch.setattr(worker, '_copy_host_batch_to_gpu',
+                        lambda ve, layer, pairs, **k: pairs and pytest.fail('GPU hits need no host copies'))
+    result = worker._correct_bounded_batch(0, order, 0, torch.empty(2, 28, 128))
+    for i, rid in enumerate(order):
+        row = result.by_request[rid]
+        assert row.block_indices == (0, 1, 2, 3)
+        assert row.block_table == ((0, 1, 2, 3 + i),)
+        assert row.compact_kv_length == 49
+        assert row.slot_mapping == ((3 + i) * 16,)
+        assert not row.device_selection_required
+    assert worker._gpu_reserved_slots[0, 0] == set(range(5))
+
+
+def test_dense_missing_private_history_cannot_use_ready_host(worker, monkeypatch):
+    monkeypatch.setattr(module.envs, 'VLLM_GRANULEKV_SPARSE_CONSUMER_ENABLE', False)
+    monkeypatch.setattr(worker, '_uses_bounded_slots', lambda: True)
+    worker.cache_engine[0].num_gpu_blocks = 2
+    worker._host_request_prefix_limits[0, 'r'] = 1
+    worker._bind_gpu_slot((0, 'r', 0), 1, 0)
+    worker._host_kv_directory = IdentityHostDirectory()
+    with pytest.raises(RuntimeError, match='Dense private KV lost GPU residency'):
+        worker._restore_backing_batch(0, 0, {'r': ({1: 0}, (1,))})
+
+
+def test_dense_read_source_ignores_cpu_backing(worker, monkeypatch):
+    monkeypatch.setattr(module.envs, 'VLLM_GRANULEKV_SPARSE_CONSUMER_ENABLE', False)
+    worker._host_kv_directory = IdentityHostDirectory()
+    request = SimpleNamespace(seq_group_id='r')
+    assert worker._read_layer_source(0, request, 0, 0) == 'ssd'
+
+
+def test_dense_initial_ssd_tail_is_private_before_first_forward(worker, monkeypatch):
+    monkeypatch.setattr(module.envs, 'VLLM_GRANULEKV_SPARSE_CONSUMER_ENABLE', False)
+    worker._host_request_prefix_limits.clear()
+    monkeypatch.setattr(worker, '_register_gpu_transfer', lambda *a: None)
+    engine = worker.cache_engine[0]
+    observed = []
+    def submit(*a, **kw):
+        observed.append((worker._host_cache_key(0, 'r', 0),
+                         worker._host_cache_key(0, 'r', 1)))
+        return AsyncKVTransferEvent('read', AsyncKVTransferState.PENDING)
+    engine.submit_async_kv_transfer = submit
+    request = AsyncKVTransferRequest(
+        request_id='read', seq_group_id='r', reservation_id='r',
+        operation=AsyncKVTransferOperation.READ, priority=AsyncKVTransferPriority.CRITICAL_READ,
+        block_mapping=((10, 8), (11, 9)), logical_blocks=(LogicalBlockKey(0, 0), LogicalBlockKey(0, 1)),
+        layer_range=(0, 4), sparse_page_index_key='prefix')
+    worker._submit_gpu_transfer(0, engine, request, torch.tensor(request.block_mapping))
+    assert observed == [(('prefix', 0), ('request:r', 1))]
+
+
+def test_sparse_write_completion_still_publishes_complete_index(worker):
+    worker._host_kv_directory = IdentityHostDirectory()
+    worker._pending_host_writes[0, 'write'] = SimpleNamespace(
+        seq_group_id='r', sparse_page_index_key='prefix', consumer_num_blocks=2,
+        logical_blocks=(LogicalBlockKey(0, 1),))
+    published = []
+    worker.cache_engine[0].register_sparse_page_representatives = (
+        lambda *a, **kw: published.append((a, kw)))
+    worker._complete_host_write(0, worker.cache_engine[0],
+        AsyncKVTransferEvent('write', AsyncKVTransferState.READY))
+    assert published == [(('prefix', (0, 1), (0, 1)), {'source': 'host'})]
+    assert not worker._pending_host_writes

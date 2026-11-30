@@ -277,6 +277,8 @@ def test_ssd_read_stats_deduplicate_same_prefix_identity():
 
 
 def test_ready_shared_gpu_block_skips_empty_backend_submit(monkeypatch):
+    monkeypatch.setattr(worker_module.envs,
+                        "VLLM_GRANULEKV_SPARSE_CONSUMER_ENABLE", True)
     monkeypatch.setattr(
         worker_module.envs,
         "VLLM_GRANULEKV_SPARSE_GPU_RESIDENCY_REUSE_ENABLE",

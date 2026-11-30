@@ -489,9 +489,11 @@ class LLMEngine:
             # BlockSpaceManager 默认保留 1% watermark。这里按同一口径预留，
             # 避免刚好等于 prompt blocks 时仍被 can_allocate 判为 NEVER。
             required_blocks = math.ceil(prompt_blocks / 0.99) + 1
+            if self.cache_config.num_gpu_blocks_override is not None:
+                required_blocks = max(required_blocks, num_gpu_blocks)
             if required_blocks > physical_capacity:
                 raise ValueError(
-                    "layer working set cannot fit max_model_len in profiled "
+                    "layer working set cannot fit requested capacity in profiled "
                     f"HBM: required_blocks={required_blocks}, "
                     f"capacity={physical_capacity}")
             logger.info(

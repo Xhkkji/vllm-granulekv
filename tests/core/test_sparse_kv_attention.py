@@ -317,3 +317,46 @@ def test_page_representatives_from_packed_five_dimensional_key_cache():
                                torch.tensor([[1.0, 2.0, -1.0, -2.0]]))
     torch.testing.assert_close(envelope[0, 1],
                                torch.tensor([[3.0, 4.0, 5.0, 8.0]]))
+
+
+@pytest.mark.parametrize('with_output', [False, True])
+@pytest.mark.parametrize('query_rows', [1, 2, 5])
+def test_dense_attention_entry_prepares_physical_mapping_before_backend(
+        monkeypatch, with_output, query_rows):
+    from types import SimpleNamespace
+    import vllm.attention.layer as module
+    from vllm.core.custom_schedulers.hierarchical_io import (
+        activate_layer_barrier, activate_sparse_kv_blocks,
+        SparseKVLayerSelection, SparseKVBatchLayerSelection)
+    from vllm.core.custom_schedulers.hierarchical_io import plan
+    monkeypatch.setattr(module.envs, 'VLLM_GRANULEKV_SPARSE_DYNAMIC_RESTORE_ENABLE', False)
+    monkeypatch.setattr(module.envs, 'VLLM_GRANULEKV_SPARSE_CONSUMER_ENABLE', False)
+    monkeypatch.setattr(module.envs, 'VLLM_GRANULEKV_SPARSE_RESIDENT_ENABLE', False)
+    monkeypatch.setattr(plan, 'uses_bounded_gpu_slots', lambda: True)
+    monkeypatch.setattr(module, 'get_sparse_kv_policy',
+                        lambda: pytest.fail('Dense must not observe the Sparse policy'))
+    seen = []
+    selection = SparseKVLayerSelection((0, 1), block_table=((7, 3),), slot_mapping=(48,))
+    def prepare(ve, ids, index, query):
+        seen.append(('prepare', query.shape[0]))
+        return SparseKVBatchLayerSelection({'a': selection})
+    def backend(*args, **kwargs):
+        assert module.get_active_sparse_kv_selections()['a'] is selection
+        seen.append(('backend', args[1].shape[0]))
+    metadata = SimpleNamespace(single_token_sparse_prefill=lambda: metadata)
+    layer = SimpleNamespace(num_heads=1, head_size=2, kv_cache=[None],
+                            impl=SimpleNamespace(forward=backend))
+    name = 'model.layers.4.self_attn.attn'
+    monkeypatch.setattr(module, 'get_forward_context', lambda: SimpleNamespace(
+        attn_metadata=metadata, no_compile_layers={name: layer}, virtual_engine=0))
+    monkeypatch.setattr(module, 'wait_for_kv_layer_from_connector', lambda *a: None)
+    monkeypatch.setattr(module, 'maybe_save_kv_layer_to_connector', lambda *a: None)
+    query = torch.ones(query_rows, 2)
+    with activate_layer_barrier(lambda *a: None, virtual_engine=0,
+                               request_ids=('a',), correction_callback=prepare):
+        with activate_sparse_kv_blocks(None):
+            if with_output:
+                module.unified_attention_with_output(query, query, query, query, name)
+            else:
+                module.unified_attention(query, query, query, name)
+    assert seen == [('prepare', query_rows), ('backend', query_rows)]

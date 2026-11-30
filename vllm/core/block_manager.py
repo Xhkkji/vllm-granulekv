@@ -176,6 +176,8 @@ class SelfAttnBlockSpaceManager(BlockSpaceManager):
 
         seq = seq_group.get_seqs(status=SequenceStatus.WAITING)[0]
         if self.bounded_gpu_slots:
+            if not envs.VLLM_GRANULEKV_SPARSE_CONSUMER_ENABLE:
+                return self._dense_capacity_status(seq_group, 0)
             return self._can_allocate_bounded(
                 self._bounded_host_capacity(seq_group), self.bounded_working_set_blocks)
         num_required_blocks = BlockTable.get_num_required_blocks(
@@ -221,6 +223,43 @@ class SelfAttnBlockSpaceManager(BlockSpaceManager):
                 or gpu_blocks + sum(value[1] for value in self._bounded_capacities.values()) > self.num_total_gpu_blocks):
             return AllocStatus.LATER
         return AllocStatus.OK
+
+    def _dense_capacity_status(self, seq_group: SequenceGroup,
+                               restored_prefix: int) -> AllocStatus:
+        """Count full live histories, sharing only identical trusted SSD prefixes.
+
+        Rebuild from existing reservations/replicas; no second residency index.
+        Reserve output growth up front so Dense never needs host restoration.
+        """
+        seq = seq_group.get_seqs()[0]
+        total = self._bounded_host_capacity(seq_group)
+        host_capacity = envs.VLLM_GRANULEKV_SPARSE_CPU_CACHE_BLOCKS
+        if total > host_capacity or total > self.num_total_gpu_blocks:
+            return AllocStatus.NEVER
+        if total + sum(v[0] for v in self._bounded_capacities.values()) > host_capacity:
+            return AllocStatus.LATER
+        hashes = compute_full_prefix_block_hashes(
+            seq.get_token_ids()[:restored_prefix * self.block_size],
+            self.block_size, seq.extra_hash())
+        identity = (restored_prefix, hashes[-1] if hashes else None)
+        shared = {(identity, i) for i in range(max(0, restored_prefix - 1))}
+        private = total - max(0, restored_prefix - 1)
+        for seq_id, (capacity, _) in self._bounded_capacities.items():
+            sources = {key.logical_index: block
+                       for key, block in self._storage_replicas.items()
+                       if key.seq_id == seq_id}
+            for record in self._prefix_restore_reservations.values():
+                if record.seq.seq_id == seq_id:
+                    sources.update(enumerate(record.source_blocks))
+            prefix = 0
+            while prefix in sources:
+                prefix += 1
+            identity = (prefix, sources[prefix - 1].content_hash if prefix else None)
+            count = max(0, prefix - 1)
+            shared.update((identity, i) for i in range(count))
+            private += capacity - count
+        return (AllocStatus.OK if len(shared) + private <= self.num_total_gpu_blocks
+                else AllocStatus.LATER)
 
     def _allocate_sequence(self, seq: Sequence) -> BlockTable:
         block_table = BlockTable(
@@ -626,6 +665,10 @@ class SelfAttnBlockSpaceManager(BlockSpaceManager):
         if not 0 <= num_gpu_cached_blocks < num_prefix_blocks:
             return AllocStatus.NEVER
         if self.bounded_gpu_slots:
+            if not envs.VLLM_GRANULEKV_SPARSE_CONSUMER_ENABLE:
+                if seq_group is None:
+                    raise ValueError("Dense admission requires the complete request")
+                return self._dense_capacity_status(seq_group, num_prefix_blocks)
             return self._can_allocate_bounded(
                 num_prefix_blocks if seq_group is None else self._bounded_host_capacity(seq_group),
                 gpu_blocks)

@@ -1126,3 +1126,29 @@ def test_layer_corrections_submit_before_waiting_and_preserve_order(capacity):
         assert actions.index(('poll', 'a')) < actions.index(('submit', 'b'))
     assert all(runtime.prediction_state((rid,), 0).resident_prefix_blocks == (0, 1, 3)
                for rid in ('a', 'b'))
+
+
+@pytest.mark.parametrize("ready", [False, True])
+def test_dense_batch_keeps_full_attention_without_sparse_metadata(ready):
+    runtime = RollingPrefetchRuntime(RollingPrefetchConfig())
+    for index, rid in enumerate(("a", "b")):
+        request = replace(_prefetch_request(0, activate=True),
+                          request_id=f"dense-{index}", seq_group_id=rid,
+                          reservation_id=f"plan-{index}", prefetch_plan_id=f"plan-{index}",
+                          consumer_num_blocks=1)
+        runtime.submit_or_stage(0, request, "mapping", lambda req, *_: AsyncKVTransferEvent(
+            req.request_id, AsyncKVTransferState.READY if ready else AsyncKVTransferState.PENDING))
+    if ready:
+        assert runtime.require_resident_layer(("a", "b"), 0) is None
+    else:
+        with pytest.raises(RuntimeError, match="not ready"):
+            runtime.require_resident_layer(("a", "b"), 0)
+
+
+def test_mixed_dense_sparse_batch_keeps_sparse_selection():
+    runtime = RollingPrefetchRuntime(RollingPrefetchConfig())
+    for request in (_prefetch_request(0, activate=True), _sparse_prefetch_request()):
+        runtime.submit_or_stage(0, request, "mapping", lambda req, *_: AsyncKVTransferEvent(
+            req.request_id, AsyncKVTransferState.READY))
+    assert runtime.require_resident_layer(("seq-0", "seq-sparse"), 0) == {
+        "seq-0": None, "seq-sparse": (0,)}
