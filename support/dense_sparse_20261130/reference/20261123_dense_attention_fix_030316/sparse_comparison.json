@@ -1,0 +1,456 @@
+[
+  {
+    "case": "32k_hot_b1",
+    "baseline_s": 73.20521821454167,
+    "current_s": 71.77157757803798,
+    "all_output_tokens_equal": true,
+    "forward_shapes_equal": true,
+    "forward_histograms": [
+      {
+        "1": 512
+      },
+      {
+        "1": 512
+      }
+    ],
+    "counts": {
+      "host_gpu_submit_count": [
+        8009,
+        8009
+      ],
+      "host_gpu_copy_blocks": [
+        29024,
+        29024
+      ],
+      "host_gpu_copy_bytes": [
+        951058432,
+        951058432
+      ],
+      "gpu_to_host_submit_count": [
+        14336,
+        14336
+      ],
+      "gpu_to_host_blocks": [
+        14336,
+        14336
+      ],
+      "gpu_to_host_bytes": [
+        469762048,
+        469762048
+      ],
+      "gpu_slot_evictions": [
+        0,
+        0
+      ],
+      "stale_gpu_owner_hits": [
+        0,
+        0
+      ],
+      "host_transfer_errors": [
+        0,
+        0
+      ],
+      "host_coverage_missing_blocks": [
+        0,
+        0
+      ],
+      "gpu_slot_capacity_rejections": [
+        0,
+        0
+      ]
+    },
+    "ttft_ms": {
+      "perf-hot-0-batch-0": 658.3585143089294
+    },
+    "drain_ms": 198.45249503850937,
+    "segments": {
+      "perf-hot-0-batch-0": [
+        {
+          "range": [
+            1,
+            64
+          ],
+          "outputs_observed": 64,
+          "first_ms": 658.3585143089294,
+          "last_ms": 9753.439594060183,
+          "itl_p50_ms": 135.33074036240578,
+          "itl_p95_ms": 155.56574426591396,
+          "multi_token_deliveries": 0
+        },
+        {
+          "range": [
+            65,
+            128
+          ],
+          "outputs_observed": 64,
+          "first_ms": 9892.996720969677,
+          "last_ms": 18442.602936178446,
+          "itl_p50_ms": 134.77454334497452,
+          "itl_p95_ms": 148.6758315935731,
+          "multi_token_deliveries": 0
+        },
+        {
+          "range": [
+            129,
+            256
+          ],
+          "outputs_observed": 128,
+          "first_ms": 18581.787649542093,
+          "last_ms": 35802.818313241005,
+          "itl_p50_ms": 134.05779376626015,
+          "itl_p95_ms": 148.87761566787958,
+          "multi_token_deliveries": 0
+        },
+        {
+          "range": [
+            257,
+            512
+          ],
+          "outputs_observed": 256,
+          "first_ms": 35938.03506344557,
+          "last_ms": 71573.12508299947,
+          "itl_p50_ms": 136.12836599349976,
+          "itl_p95_ms": 151.49084012955427,
+          "multi_token_deliveries": 0
+        }
+      ]
+    }
+  },
+  {
+    "case": "32k_hot_b2",
+    "baseline_s": 141.69540133327246,
+    "current_s": 141.62259471043944,
+    "all_output_tokens_equal": true,
+    "forward_shapes_equal": true,
+    "forward_histograms": [
+      {
+        "2": 512
+      },
+      {
+        "2": 512
+      }
+    ],
+    "counts": {
+      "host_gpu_submit_count": [
+        7986,
+        7986
+      ],
+      "host_gpu_copy_blocks": [
+        29048,
+        29048
+      ],
+      "host_gpu_copy_bytes": [
+        951844864,
+        951844864
+      ],
+      "gpu_to_host_submit_count": [
+        14336,
+        14336
+      ],
+      "gpu_to_host_blocks": [
+        28672,
+        28672
+      ],
+      "gpu_to_host_bytes": [
+        939524096,
+        939524096
+      ],
+      "gpu_slot_evictions": [
+        0,
+        0
+      ],
+      "stale_gpu_owner_hits": [
+        0,
+        0
+      ],
+      "host_transfer_errors": [
+        0,
+        0
+      ],
+      "host_coverage_missing_blocks": [
+        0,
+        0
+      ],
+      "gpu_slot_capacity_rejections": [
+        0,
+        0
+      ]
+    },
+    "ttft_ms": {
+      "perf-hot-0-batch-0": 1164.654079824686,
+      "perf-hot-0-batch-1": 1164.660770446062
+    },
+    "drain_ms": 854.5341305434704,
+    "segments": {
+      "perf-hot-0-batch-0": [
+        {
+          "range": [
+            1,
+            64
+          ],
+          "outputs_observed": 64,
+          "first_ms": 1164.654079824686,
+          "last_ms": 18427.573077380657,
+          "itl_p50_ms": 264.1761675477028,
+          "itl_p95_ms": 290.64985513687134,
+          "multi_token_deliveries": 0
+        },
+        {
+          "range": [
+            65,
+            128
+          ],
+          "outputs_observed": 64,
+          "first_ms": 18697.293888777494,
+          "last_ms": 35538.99582475424,
+          "itl_p50_ms": 265.05284011363983,
+          "itl_p95_ms": 290.27993865311146,
+          "multi_token_deliveries": 0
+        },
+        {
+          "range": [
+            129,
+            256
+          ],
+          "outputs_observed": 128,
+          "first_ms": 35811.207968741655,
+          "last_ms": 70385.3702172637,
+          "itl_p50_ms": 266.72706194221973,
+          "itl_p95_ms": 295.3481834381819,
+          "multi_token_deliveries": 0
+        },
+        {
+          "range": [
+            257,
+            512
+          ],
+          "outputs_observed": 256,
+          "first_ms": 70652.25015580654,
+          "last_ms": 140768.0493928492,
+          "itl_p50_ms": 272.85733446478844,
+          "itl_p95_ms": 298.63784089684486,
+          "multi_token_deliveries": 0
+        }
+      ],
+      "perf-hot-0-batch-1": [
+        {
+          "range": [
+            1,
+            64
+          ],
+          "outputs_observed": 64,
+          "first_ms": 1164.660770446062,
+          "last_ms": 18427.57872864604,
+          "itl_p50_ms": 264.1766630113125,
+          "itl_p95_ms": 290.64986407756805,
+          "multi_token_deliveries": 0
+        },
+        {
+          "range": [
+            65,
+            128
+          ],
+          "outputs_observed": 64,
+          "first_ms": 18697.29943200946,
+          "last_ms": 35539.00317102671,
+          "itl_p50_ms": 265.05441777408123,
+          "itl_p95_ms": 290.2791703119874,
+          "multi_token_deliveries": 0
+        },
+        {
+          "range": [
+            129,
+            256
+          ],
+          "outputs_observed": 128,
+          "first_ms": 35811.2157844007,
+          "last_ms": 70385.37869974971,
+          "itl_p50_ms": 266.72676391899586,
+          "itl_p95_ms": 295.35081684589386,
+          "multi_token_deliveries": 0
+        },
+        {
+          "range": [
+            257,
+            512
+          ],
+          "outputs_observed": 256,
+          "first_ms": 70652.25789323449,
+          "last_ms": 140768.06057989597,
+          "itl_p50_ms": 272.8585470467806,
+          "itl_p95_ms": 298.63674100488424,
+          "multi_token_deliveries": 0
+        }
+      ]
+    }
+  },
+  {
+    "case": "128k_cold_b2",
+    "baseline_s": 259.35348971933126,
+    "current_s": 251.00175726041198,
+    "all_output_tokens_equal": true,
+    "forward_shapes_equal": false,
+    "forward_histograms": [
+      {
+        "1": 2,
+        "2": 511
+      },
+      {
+        "2": 512
+      }
+    ],
+    "counts": {
+      "host_gpu_submit_count": [
+        12421,
+        12322
+      ],
+      "host_gpu_copy_blocks": [
+        107969,
+        107277
+      ],
+      "host_gpu_copy_bytes": [
+        3537928192,
+        3515252736
+      ],
+      "gpu_to_host_submit_count": [
+        14364,
+        14336
+      ],
+      "gpu_to_host_blocks": [
+        29652,
+        29652
+      ],
+      "gpu_to_host_bytes": [
+        971636736,
+        971636736
+      ],
+      "gpu_slot_evictions": [
+        54182,
+        53625
+      ],
+      "stale_gpu_owner_hits": [
+        0,
+        0
+      ],
+      "host_transfer_errors": [
+        0,
+        0
+      ],
+      "host_coverage_missing_blocks": [
+        0,
+        0
+      ],
+      "gpu_slot_capacity_rejections": [
+        0,
+        0
+      ]
+    },
+    "ttft_ms": {
+      "perf-cold-0-batch-0": 4578.193578869104,
+      "perf-cold-0-batch-1": 4578.198920935392
+    },
+    "drain_ms": 1469.5474207401276,
+    "segments": {
+      "perf-cold-0-batch-0": [
+        {
+          "range": [
+            1,
+            64
+          ],
+          "outputs_observed": 64,
+          "first_ms": 4578.193578869104,
+          "last_ms": 28883.236840367317,
+          "itl_p50_ms": 375.1354366540909,
+          "itl_p95_ms": 478.55294011533255,
+          "multi_token_deliveries": 0
+        },
+        {
+          "range": [
+            65,
+            128
+          ],
+          "outputs_observed": 64,
+          "first_ms": 29260.95363497734,
+          "last_ms": 55889.23128321767,
+          "itl_p50_ms": 407.90040232241154,
+          "itl_p95_ms": 514.1769485548139,
+          "multi_token_deliveries": 0
+        },
+        {
+          "range": [
+            129,
+            256
+          ],
+          "outputs_observed": 128,
+          "first_ms": 56315.38078933954,
+          "last_ms": 116010.63709706068,
+          "itl_p50_ms": 451.11048221588135,
+          "itl_p95_ms": 636.6087913513184,
+          "multi_token_deliveries": 0
+        },
+        {
+          "range": [
+            257,
+            512
+          ],
+          "outputs_observed": 256,
+          "first_ms": 116474.91632029414,
+          "last_ms": 249532.19226375222,
+          "itl_p50_ms": 504.2093265801668,
+          "itl_p95_ms": 741.8622989207506,
+          "multi_token_deliveries": 0
+        }
+      ],
+      "perf-cold-0-batch-1": [
+        {
+          "range": [
+            1,
+            64
+          ],
+          "outputs_observed": 64,
+          "first_ms": 4578.198920935392,
+          "last_ms": 28883.242968469858,
+          "itl_p50_ms": 375.13501569628716,
+          "itl_p95_ms": 478.55286300182337,
+          "multi_token_deliveries": 0
+        },
+        {
+          "range": [
+            65,
+            128
+          ],
+          "outputs_observed": 64,
+          "first_ms": 29260.959696024656,
+          "last_ms": 55889.23927396536,
+          "itl_p50_ms": 407.9010896384716,
+          "itl_p95_ms": 514.177037216723,
+          "multi_token_deliveries": 0
+        },
+        {
+          "range": [
+            129,
+            256
+          ],
+          "outputs_observed": 128,
+          "first_ms": 56315.3888694942,
+          "last_ms": 116010.6463059783,
+          "itl_p50_ms": 451.1118624359369,
+          "itl_p95_ms": 636.607139185071,
+          "multi_token_deliveries": 0
+        },
+        {
+          "range": [
+            257,
+            512
+          ],
+          "outputs_observed": 256,
+          "first_ms": 116474.9261289835,
+          "last_ms": 249532.20983967185,
+          "itl_p50_ms": 504.21012192964554,
+          "itl_p95_ms": 741.8638933449984,
+          "multi_token_deliveries": 0
+        }
+      ]
+    }
+  }
+]

@@ -1,0 +1,95 @@
+{
+  "vllm_release": "df73ffd7f97190039a498d8a0517e5fc111e1139",
+  "granulekv_main": "1e2eaa2fb583a3ed4f2c41db04ab0506ea68927d",
+  "harness_helpers_source": "82816c75c231ccf26873d81b881627f4630139e3",
+  "sha256": {
+    "harness/dense/evaluation/multi_request_sparse/benchmark.py": "29510268422de5e41496d491d89c0ed19e9a41fd6e6606d7c05e3696434afdf3",
+    "harness/dense/evaluation/multi_request_sparse/validation.py": "82ac6da378139ad5523141c9b9261f14f77c788a3e395aeb2e97a187ddab422f",
+    "harness/dense/evaluation/multi_request_sparse/real_documents.py": "98775c77d7e722cfddd0f30a29c7205b0480b1cf088ea0a97cd564687914fc8a",
+    "harness/dense/evaluation/multi_request_sparse/long_decode_checks.py": "e07cadc5a151ab746329594cbeb23f2160dc33c8da86b398369dd6cc2a56a9d9",
+    "harness/dense/evaluation/paper_reproduction/quest/scripts/vllm_sparse_e2e.py": "0e8ed5309dbde6078eb174bf5b5a64f76af015773cdecfa64ca6c1c8126ca766",
+    "harness/dense/evaluation/__init__.py": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+    "harness/dense/evaluation/multi_request_sparse/__init__.py": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+    "harness/dense/evaluation/paper_reproduction/__init__.py": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+    "harness/dense/evaluation/paper_reproduction/quest/__init__.py": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+    "harness/dense/evaluation/paper_reproduction/quest/scripts/__init__.py": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+    "harness/sparse/evaluation/multi_request_sparse/benchmark.py": "762c44072c55e4220157be4057d203045a2b7cc2b0e5d0369903e95101c8dbec",
+    "harness/sparse/evaluation/multi_request_sparse/validation.py": "e364ad8e6410888546900de71e420b660a7d26367b27980ef18015b5606d6556",
+    "harness/sparse/evaluation/multi_request_sparse/real_documents.py": "98775c77d7e722cfddd0f30a29c7205b0480b1cf088ea0a97cd564687914fc8a",
+    "harness/sparse/evaluation/multi_request_sparse/long_decode_checks.py": "e07cadc5a151ab746329594cbeb23f2160dc33c8da86b398369dd6cc2a56a9d9",
+    "harness/sparse/evaluation/paper_reproduction/quest/scripts/vllm_sparse_e2e.py": "0e8ed5309dbde6078eb174bf5b5a64f76af015773cdecfa64ca6c1c8126ca766",
+    "harness/sparse/evaluation/__init__.py": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+    "harness/sparse/evaluation/multi_request_sparse/__init__.py": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+    "harness/sparse/evaluation/paper_reproduction/__init__.py": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+    "harness/sparse/evaluation/paper_reproduction/quest/__init__.py": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+    "harness/sparse/evaluation/paper_reproduction/quest/scripts/__init__.py": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+    "launcher_dense.sh": "7b7b6bdae218ba69d4dac797fae58fe769d9b672a519250ec220e74bb04e872e",
+    "launcher_sparse.sh": "9e5fb5f256217f1c0e89a9050e35a2a8d2fda62a1386617c71438feff8de17bf",
+    "source_hashes.json": "3348bcbeaf7703a4fd86b3c44f20ac7949be43427903963cc1b985839dd2fbfc",
+    "reference/20261123_dense_attention_fix_030316/dense_performance_rows.json": "236f89f5203b71d9f152bded2bc522636dc1b73802ff4e1a1b81a56b0c36542e",
+    "reference/20261123_dense_attention_fix_030316/sparse_comparison.json": "ba4bf23945db1d73e7de0de1cb2e6aabfa6fedb454054c5c06ce2e2f55d170e2",
+    "reference/20261123_dense_attention_fix_030316/dense32k_formal/summary.json": "ade05c6d86dd56c76a8cf574536fa0158819b913ee1e911e90cb3a37559a657a",
+    "reference/20261123_dense_attention_fix_030316/dense128k_formal/summary.json": "5a77f854f6142637cf0e11d8464fabe1c321653c22553d625027cb92de15c44c",
+    "reference/20261123_dense_attention_fix_030316/sparse32k_hot_b2/summary.json": "cc14cc5e3531dd87528c70843be0e14462fc3b36e6eeac8397803d654c1ffb3b",
+    "reference/20261123_dense_attention_fix_030316/sparse128k_cold_b2/summary.json": "a64bcf49b2754bbc65dfb7ea14b26087fa7c8177ad94a029dfa24dbacf07a95d",
+    "reference/20261122_dense_sparse_long/comparison.json": "0a416e312a35f6a591d16146fbc98f5a68fa48e7cdadb5aa583b9dc183f42b66",
+    "reference/20261122_dense_sparse_long/sparse32k_cold_b2/summary.json": "ba843739ed0ada425e9ceffce59f6bcf1fe19aaf5207e94cd582788622a72355",
+    "reference/20261122_dense_sparse_long/sparse128k_hot_b2/summary.json": "2bf9a8f834e7569ecc13eac8cebcab827b87fa82215e4b7b4d9c4b2d75f2da20"
+  },
+  "build_artifacts": {
+    "artifacts/vllm/_C.abi3.so": {
+      "repository": "vllm",
+      "source": "vllm/_C.abi3.so",
+      "original_experiment_sha256": "e2299b1f2f2182a2f9268bd7783bb80f6a435e334e6679bbf2ef58b24d8c1620"
+    },
+    "artifacts/vllm/_moe_C.abi3.so": {
+      "repository": "vllm",
+      "source": "vllm/_moe_C.abi3.so",
+      "original_experiment_sha256": "0afcf2d18a47654d5a576483aa320bb4d66e48c36e2420e7000ca334955a83c6"
+    },
+    "artifacts/vllm/cumem_allocator.abi3.so": {
+      "repository": "vllm",
+      "source": "vllm/cumem_allocator.abi3.so",
+      "original_experiment_sha256": "f55089c40152b99084e71732290ba267ec2527909aac1ec7bd9c69b5fbf101f2"
+    },
+    "artifacts/torch_bridge/granulekv_torch_bridge.cpython-311-x86_64-linux-gnu.so": {
+      "repository": "vllm",
+      "source": "vllm/granulekv/build/torch_bridge/granulekv_torch_bridge.cpython-311-x86_64-linux-gnu.so",
+      "original_experiment_sha256": "78d851ca7144ff360afdd5739401ddc56624a6448c24c0e36017695196f3f9d2"
+    },
+    "artifacts/native/granulekv_native/__init__.py": {
+      "repository": "granulekv",
+      "source": "gids_module/build/granulekv_native/__init__.py",
+      "original_experiment_sha256": "5799bfaf7a7d576164afa74c8081a0b944d5319813ed7519db6d61da26abf6b5"
+    },
+    "artifacts/native/granulekv_native/granulekv_native.so": {
+      "repository": "granulekv",
+      "source": "gids_module/build/granulekv_native/granulekv_native.so",
+      "original_experiment_sha256": "b6a322bd5860816d8e9bd328d8daba7c416dbd33552288aa778ef1150ec58922"
+    },
+    "artifacts/native/libgranulekv_cuda_ipc.so": {
+      "repository": "granulekv",
+      "source": "gids_module/build/libgranulekv_cuda_ipc.so",
+      "original_experiment_sha256": "7b91a6a1ecb5f3eabeeb0d99d1e292ff31c78335e357d5f00f264ed352f91f50"
+    },
+    "artifacts/bam/lib/libnvm.so": {
+      "repository": "granulekv",
+      "source": "bam/build/lib/libnvm.so",
+      "original_experiment_sha256": "c481303c7fa82c474bd312b148208fa6c100f198d121dc773a74a14c28df8d55"
+    }
+  },
+  "note": "Git contains source and JSON evidence only. Original binary hashes are reference metadata, not reproducible-build requirements. Export records actual local build hashes; numerical gates must pass before benchmarking.",
+  "runtime_trees": {
+    "vllm": {
+      "vllm": "1e36dcfd941d9bb5095add4a068cbd6b875fc1c5",
+      "csrc": "ec6cd8841320122747e79f708868fa8128869bf8",
+      "cmake": "824273c743e0e4c2f065d4b0cb19e4b3a7483888",
+      "CMakeLists.txt": "3314f05fd2a07a1d3336bc4e068751aae4840476",
+      "setup.py": "a1867960e59302bb3d4a7aeea6a878a41aab72f7"
+    },
+    "granulekv": {
+      "gids_module": "d9703cbb7a2c9ab8996c45fb1d7edb0e01b90098",
+      "bam": "97454296347f1e3427e560658b78664874a2eaa8"
+    }
+  }
+}

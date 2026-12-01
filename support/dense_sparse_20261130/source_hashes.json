@@ -1,0 +1,15 @@
+{
+  "evaluation/multi_request_sparse/dense_long_compare.py": "f4a054cda0d6b3d28ae97feba4151e995e057b29875d24c2306d9a46e3b46524",
+  "tests/core/block/test_block_manager.py": "c50c9edf02f968af87ee0e9f58e4f2e0dcbb812b65c44c2e5d5f3d010df7d23c",
+  "tests/core/test_hierarchical_io.py": "be1eff78636a76db58969dcdc31422c26f8a7286684168c4c0eae9527609c9c0",
+  "tests/core/test_sparse_kv_attention.py": "47b39505d0049cf076de28e32252442c7949d5c42e6cdd7243feace5ba7116b2",
+  "tests/worker/test_host_kv_backing.py": "7de30bd23e3ec75afdfabcf04928e0299907b15c3438fd57c82f64ef3f28182b",
+  "tests/worker/test_sparse_gpu_residency.py": "d1125de1543487d8ecda64713bdd47e6a64218e8acb7197b9cfa993e84a5c4b3",
+  "vllm/attention/backends/xformers.py": "7cf50569b6e737c6dff9137973ab0578082bee462fe20cee9323de61a068e121",
+  "vllm/attention/layer.py": "20fec92bcdb38a27189ff7dae989b6fce9e646aff31c86d4bc5354c2dda78e45",
+  "vllm/core/block_manager.py": "7081a03d73ee02c7dba6973f85d9588343af470519443489ac7797184e37068f",
+  "vllm/core/custom_schedulers/hierarchical_io/plan.py": "8c601278f93054339262387562af8a95208b28b12c01e7a6a828d91a5b34da6a",
+  "vllm/core/custom_schedulers/hierarchical_io/residency.py": "a260c73084fcc6105841e0dd37cfe7955a92240d2bcb807060f23e51a3916853",
+  "vllm/engine/llm_engine.py": "f43a73072359a2b9d5b3315a75d6907cff4cf1a660aae71565d9fabd8db5ed6e",
+  "vllm/worker/worker.py": "dd7c4bd4914a9bb7c9d7b1cfdfab6bdb17bf10b0a237c8a880caf3957ad044a3"
+}

@@ -1,0 +1,157 @@
+Dense / GPU+CPU Sparse reproduction material entry (2026-12-02)
+
+Scope
+  These materials supplement the collaborator release branch; runtime algorithms
+  are unchanged. Git carries source, launch templates and original reference JSON,
+  NOT compiled libraries, models, datasets, personal reports or SSD drivers.
+  _C.abi3.so is vLLM's locally compiled C++/CUDA extension; abi3 does not imply
+  compatibility with arbitrary PyTorch/CUDA versions. Do not use an unrelated wheel.
+
+Isolation
+  Use your assigned personal directory, your own clones and personal branches.
+  Do not commit/push shared branches; send completed work to the project owner.
+  Use the existing pytorch-vllm environment and the agreed read-only model.
+  Do not run pip install, upgrade dependencies, rebuild/reload drivers or change
+  SSD bindings. SSD/GPU/MPS are shared resources even with separate directories;
+  reserve an exclusive experiment interval with the owner before running launchers.
+  Launch templates are frozen evidence: do NOT execute launcher_*.sh directly.
+  Only run prepared run_*.sh in your personal REPRO directory.
+
+1. Clone/build (no experiments)
+  Replace /ABSOLUTE/YOUR_ASSIGNED_DIRECTORY before copying these commands.
+
+  export PERSONAL_ROOT=/ABSOLUTE/YOUR_ASSIGNED_DIRECTORY
+  export PYTHON_BIN=/home/xhk/miniconda3/envs/pytorch-vllm/bin/python
+  export MODEL_DIR=/home/xhk/llm-inference/models/Qwen2.5-7B-Instruct
+  export MATERIALS="$PERSONAL_ROOT/materials/20261130_dense_sparse"
+  export DATA_ROOT="$PERSONAL_ROOT/datasets/dense_sparse_20261130"
+  export INPUT_MANIFEST="$DATA_ROOT/manifest.json"
+  export REPRO="$PERSONAL_ROOT/reproductions/dense_sparse_20261130"
+  export PYTHONDONTWRITEBYTECODE=1
+  mkdir -p "$PERSONAL_ROOT/src"
+  git clone --depth 1 --single-branch --branch main git@github.com:Xhkkji/GranuleKV.git "$PERSONAL_ROOT/src/GranuleKV"
+  git clone --depth 1 --single-branch --branch release/granulekv-gpu-cpu git@github.com:Xhkkji/vllm-granulekv.git "$PERSONAL_ROOT/src/vllm-granulekv"
+  git -C "$PERSONAL_ROOT/src/GranuleKV" switch -c repro/dense-sparse-baseline
+  git -C "$PERSONAL_ROOT/src/vllm-granulekv" switch -c repro/dense-sparse-baseline
+  export GPKG="$PERSONAL_ROOT/src/GranuleKV/support/dense_sparse_20261130"
+  export VPKG="$PERSONAL_ROOT/src/vllm-granulekv/support/dense_sparse_20261130"
+  bash "$GPKG/build_local.sh" --preflight
+  bash "$VPKG/build_local.sh" --preflight
+  bash "$GPKG/build_local.sh" --build
+  bash "$VPKG/build_local.sh" --build
+
+  Builds stay in these clones. GranuleKV explicitly uses no_module=ON and builds
+  libnvm only, then native/IPC. vLLM builds _C, _moe_C, cumem_allocator (sm70),
+  and Tensor bridge; it does not install to shared site-packages.
+  Builds require network access for pinned source dependencies, a C++ compiler,
+  CUDA nvcc, CMake >=3.26, ninja and pybind11 from the existing environment.
+  Default parallelism is 2 (MAX_JOBS / GRANULEKV_BUILD_JOBS).
+  If compilation fails, retain its first error; do not upgrade the shared environment.
+  --check can be rerun without rebuilding. It verifies import/link paths only.
+
+2. Export and prepare (still no experiments)
+  "$PYTHON_BIN" "$VPKG/export_materials.py" --granulekv "$PERSONAL_ROOT/src/GranuleKV" --output "$MATERIALS"
+  "$PYTHON_BIN" "$VPKG/prepare_data.py"
+  "$PYTHON_BIN" "$VPKG/prepare_reproduction.py"
+
+  Export checks original source/result hashes and runtime Git trees, gathers your
+  local compiled files and writes their actual hashes into delivery.json.
+  Original binary hashes are reference metadata only: local compiler/path differences
+  can change them. Matching or differing hashes alone do not prove correctness.
+  prepare_data downloads LEval at cd34b050269148aed75acbbe4a599873ad0f37e9,
+  verifies raw JSONL and tokenizer hashes and creates exact token inputs:
+    fixed32k: natural_question record 11 (zero-based), first 32768 tokens;
+    fixed128k: narrative_qa record 13 (zero-based), first 131072 tokens.
+  Each scenario has two independent requests with identical input, 512 output
+  tokens/request, greedy decoding and ignore_eos=true. B2 outputs 1024 tokens total.
+  No dataset under the owner's workspace is read. real_documents.py is a frozen
+  helper with historical default paths; do not run its standalone data builder.
+  Always pass the generated --real-manifest for long runs.
+  prepare_reproduction makes fresh private runtime clones and personal branches,
+  checks runtime trees, copies YOUR artifacts and rewrites launch paths. It records
+  actual commits in provenance.json; the base IDs in delivery.json denote runtime
+  baselines, not the later material-only commits. Existing output dirs are refused.
+
+3. Import validation in the final runtime clones
+  bash "$REPRO/GranuleKV/support/dense_sparse_20261130/build_local.sh" --check
+  bash "$REPRO/vllm-granulekv/support/dense_sparse_20261130/build_local.sh" --check
+
+4. Run only after coordinating exclusive SSD/GPU access
+  Launchers use sudo -n and the already installed BaM/MPS setup. They start a daemon
+  and populate SSD KV. Stop on numerical/owner/reference/lifetime errors. Do not
+  start a second launcher while the first one is running.
+
+### 6.1 两种路径的1K两token门禁
+
+Sparse此处是原短门禁的合成输入，只用于映射/数值验证；正式长测使用真实manifest。Dense门禁取真实文档前1024 token。
+
+
+bash "$REPRO/run_sparse.sh" 1024 0 same "$REPRO/results/gate_sparse1k" \
+  --batch-size 2 --gate-cache cold
+
+bash "$REPRO/run_dense.sh" 1024 0 same "$REPRO/results/gate_dense1k" \
+  --real-manifest "$REPRO/manifest.json" --scenario fixed32k \
+  --prompt-tokens 1024 --gate-only
+
+
+要求命令退出码0；Sparse 的 `summary.status` 应为 `numerical_check_passed`，Dense 为 `correctness_passed`。仅跑门禁时 `performance_valid=false` 正常。检查 `independent_checks`、比较报告和输出，不仅看进程退出。任一数值、owner、generation、fence或引用错误停止后续测试，保存summary/console/daemon日志。
+
+### 6.2 先复现32K热态Sparse B2
+
+
+bash "$REPRO/run_sparse.sh" 32768 0 same "$REPRO/results/sparse32k_hot_b2" \
+  --real-manifest "$REPRO/manifest.json" --scenario fixed32k \
+  --formal-output-tokens 512 --batch-size 2 --repeats 1 \
+  --gate-cache hot --cache-states hot --modes batch --performance \
+  --service-timeout 1800 --no-progress-timeout 120
+
+
+这是原正式CPU优化runner，具备batch-size参数；不要误换成仓库旧 `run.sh` 调用的benchmark。runner内置populate、独立门禁、warmup和正式计时，整体耗时显著大于表中141.623秒。
+
+### 6.3 Sparse其余B2配置
+
+确认上一项正确后逐项执行，不后台并行：
+
+
+bash "$REPRO/run_sparse.sh" 32768 0 same "$REPRO/results/sparse32k_cold_b2" \
+  --real-manifest "$REPRO/manifest.json" --scenario fixed32k \
+  --formal-output-tokens 512 --batch-size 2 --repeats 1 \
+  --gate-cache cold --cache-states cold --modes batch --performance
+
+bash "$REPRO/run_sparse.sh" 131072 0 same "$REPRO/results/sparse128k_cold_b2" \
+  --real-manifest "$REPRO/manifest.json" --scenario fixed128k \
+  --formal-output-tokens 512 --batch-size 2 --repeats 1 \
+  --gate-cache cold --cache-states cold --modes batch --performance
+
+bash "$REPRO/run_sparse.sh" 131072 0 same "$REPRO/results/sparse128k_hot_b2" \
+  --real-manifest "$REPRO/manifest.json" --scenario fixed128k \
+  --formal-output-tokens 512 --batch-size 2 --repeats 1 \
+  --gate-cache hot --cache-states hot --modes batch --performance
+
+
+以上缺省超时同为1800/120秒。需要B1时复用对应命令，将 `--batch-size 2` 改为1并换新的结果目录；用于汇报串行折算的是32K和128K热B1。不要用B1时间冒充实际顺序A→B的测量。
+
+### 6.4 Dense32K，再Dense128K
+
+每条Dense命令自动跑冷/热短门禁以及冷/热B1/B2正式矩阵，不额外传不存在的batch-size或cache参数。
+
+
+bash "$REPRO/run_dense.sh" 32768 0 same "$REPRO/results/dense32k_formal" \
+  --real-manifest "$REPRO/manifest.json" --scenario fixed32k
+
+bash "$REPRO/run_dense.sh" 131072 0 same "$REPRO/results/dense128k_formal" \
+  --real-manifest "$REPRO/manifest.json" --scenario fixed128k
+
+
+Dense128K中单个B2正式样本约22分钟，另有warmup、B1、populate和门禁，不要因整条命令运行很久就误判为卡死；观察输出目录的 `progress.json`、`console.log` 和runner看门狗。
+
+先不加 `--long-diagnostic`。原32K长输出检查点已有证据，原128K额外长诊断曾超时，不能宣称其完整通过。可额外跑20-token错开到达门禁，但它不进入性能表：Dense命令增加 `--gate-only --gate-tokens 20 --stagger-gate`，并换目录。
+
+
+Reference interpretation
+  reference/ contains unchanged original summaries and comparison JSON. This is
+  historical evidence, not a result from your newly built binaries. Check actual
+  forward batch sizes, transfer counts, output counts and correctness gates before
+  comparing time; do not classify a single timing deviation as a runtime regression.
+  See delivery.json and inventory.json for baseline and file provenance.
+  No fresh performance benchmark was run to publish this material package.
