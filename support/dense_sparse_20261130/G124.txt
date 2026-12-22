@@ -1,0 +1,98 @@
+# g124 上使用 GranuleKV 跑 Dense 和 GPU+CPU Sparse
+
+2026-12-22 更新，适用于 hsl、hxy、zyn 及协助实验的 AI。
+
+**已经准备好复现目录的同学从第 1 节开始。** 直接用自己的账号，无需 sudo、手动开 MPS、重装驱动或重新编译。系统负责启动和回收 SSD 后端，vLLM、数据和结果仍用你自己的目录。
+
+## 1. 确认目录和时段
+
+先登录 g124。把下面的 `REPRO` 换成自己的实际复现目录，包含两个仓库、`harness` 和 `manifest.json`。例如 zyn 若沿用 12 月 2 日的目录，末级目录名为 `dense_sparse_smoke_20261202`。
+
+```bash
+export REPRO="$HOME/reproductions/dense_sparse_20261130"
+ls "$REPRO"/{GranuleKV,vllm-granulekv,harness,manifest.json} -d
+granulekv-run --check
+```
+
+- 返回 `"available": true` 且 `user` 是本人，表示此刻检查通过。检查本身不会启动 MPS、初始化 SSD 或预订资源。
+- **真正运行会重置 BaM SSD 0 控制器并写入 KV 区域。** 先和负责人约好 GPU、MPS、实验盘的独占时段。每次只跑一条，上一条退出后再运行下一条。不要启动旧版 `run_sparse.sh`、`run_dense.sh` 或自己启动后端。
+- 结果目录必须是 `$REPRO/results/` 下的新路径。下面两段请在同一终端分开执行。重跑时重新生成 `STAMP`。
+
+## 2. 先跑 Sparse，验证通过再跑 Dense
+
+两项均用 Qwen2.5-7B-Instruct、FP16、双请求同输入，每请求输入 1024 token、生成 2 token。运行时自动调用本机的 pytorch-vllm 和只读共享模型。
+
+**Sparse 冷态，用合成输入。**
+
+```bash
+STAMP=$(date +%Y%m%d_%H%M%S)
+S="$REPRO/results/sparse_1k_$STAMP"
+granulekv-bench sparse 1024 0 same "$S" \
+  --batch-size 2 --gate-cache cold
+```
+
+命令正常退出后检查结果。若出现报错或检查未通过，保留现场并停止。
+
+```bash
+/usr/bin/python3 - "$S/summary.json" <<'PY'
+import json, sys
+x = json.load(open(sys.argv[1]))
+print(x["status"], x["independent_checks"])
+assert x["status"] == "numerical_check_passed" and x["independent_checks"]["passed"]
+assert len(x["comparisons"]) == 2 and all(c["passed"] and c["tokens_match"] for c in x["comparisons"])
+PY
+```
+
+**Dense 冷态和热态，用本人 manifest 中 fixed32k 的前 1024 token。**
+
+```bash
+D="$REPRO/results/dense_1k_$STAMP"
+granulekv-bench dense 1024 0 same "$D" \
+  --real-manifest "$REPRO/manifest.json" --scenario fixed32k \
+  --prompt-tokens 1024 --gate-only
+```
+
+命令正常退出后检查结果。
+
+```bash
+/usr/bin/python3 - "$D/summary.json" <<'PY'
+import json, sys
+x = json.load(open(sys.argv[1]))
+print(x["status"], x["independent_checks"])
+assert x["status"] == "correctness_passed" and x["independent_checks"]["passed"]
+assert [g["cache"] for g in x["gates"]] == ["cold", "hot"]
+assert all(g["forward_sizes"] == [2, 2] for g in x["gates"])
+PY
+```
+
+短测中 `performance_valid=false` 正常。12 月 22 日用 hsl 身份实测，Sparse 的映射、逻辑 KV、局部 FP32 检查各 112 次，Dense 各 224 次。两项均通过，后端各完成 1 批写、28 批读。hxy 和 zyn 已通过可用性检查，仍需各自验证自己的代码和数据。
+
+## 3. 跑长测或自己的代码
+
+- **正式复现**沿用 vLLM 合作分支 `support/dense_sparse_20261130/USAGE.txt` 第 6.2 至 6.4 节参数。将命令开头的 `bash "$REPRO/run_sparse.sh"` 换成 `granulekv-bench sparse`，Dense 对应换成 `granulekv-bench dense`。先通过两项短测，再单独预约长测。本次仅验证 1K。
+- **改 vLLM 或测试逻辑**时，`granulekv-bench` 使用 `$REPRO/vllm-granulekv` 和 `$REPRO/harness/{sparse,dense}`。可在个人分支上开发。需要自定义参数时，参考 vLLM 合作分支的 `support/dense_sparse_20261130/run_g124.sh`。
+- **已有自定义 Python 前端**可自行设置所需的 vLLM 功能开关并使用下列模板。替换脚本绝对路径，脚本应在前台执行完所有工作，不自行启动 daemon 或 MPS。启动器设置运行目录、IPC、MPS 和库路径，算法参数由你的前端管理。
+
+```bash
+granulekv-run --vllm-root "$REPRO/vllm-granulekv" \
+  --granulekv-root "$REPRO/GranuleKV" \
+  --log-dir "$REPRO/results/custom_$(date +%Y%m%d_%H%M%S)" -- \
+  /home/xhk/miniconda3/envs/pytorch-vllm/bin/python "$REPRO/my_benchmark.py"
+```
+
+托管的 SSD 后端固定在验证过的版本。改个人目录中的 daemon、控制器或协议不会自动更新它，需要和负责人协调部署。不要改共享环境、驱动或他人的文件，不自行向公共分支提交或推送。
+
+## 4. 第一次准备目录
+
+在个人目录按 vLLM 仓库 `release/granulekv-gpu-cpu` 的 `support/dense_sparse_20261130/USAGE.txt` 第 1 至 3 节准备。GranuleKV 从 main 拉取后，按该文档固定到 `254ed3b6db31b554c97051990c8df4b2df6eb7f1` 再本地编译。当前 main 已增加 SGLang 相关代码。使用本人下载、校验的 LEval 数据和生成的 manifest。准备后回到本文第 1 节，跳过旧版手动启动步骤。
+
+## 5. 遇到问题
+
+| 现象 | 处理 |
+| --- | --- |
+| `GranuleKV busy`、GPU / MPS / BaM 被占用 | 等使用者释放并重新检查。不要关别人的 MPS 或杀进程 |
+| 找不到命令、socket、出现权限错误或设备不匹配 | 确认登录 g124，使用 `/usr/local/bin/granulekv-run --check`。仍失败就联系负责人，尤其是服务器重启后 |
+| 仍出现 `cudaHostRegister` 权限错误 | 确认使用新入口，检查自定义代码是否又直接初始化 SSD 控制器 |
+| 校验失败、超时或后端异常 | 停止后续实验。提供账号、时间、原命令、退出码和结果目录内已有的 `console.log`、`daemon.log`、`session.json`、`summary.json` |
+
+使用完无需手动清理服务。若异常退出后资源持续占用，联系管理员处理。

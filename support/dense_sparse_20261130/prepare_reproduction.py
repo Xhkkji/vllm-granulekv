@@ -58,12 +58,20 @@ for remote, target, branch, sha in [
     ('git@github.com:Xhkkji/vllm-granulekv.git', vroot, 'release/granulekv-gpu-cpu', vsha),
     ('git@github.com:Xhkkji/GranuleKV.git', groot, 'main', gsha),
 ]:
-    subprocess.run(['git', 'clone', '--depth', '1', '--single-branch', '--branch',
+    # Fetch main history by branch. Some Git servers refuse a fetch by object ID.
+    depth = ['--depth', '1'] if target == vroot else []
+    subprocess.run(['git', 'clone', *depth, '--single-branch', '--branch',
                     branch, remote, str(target)], check=True)
     repo = 'vllm' if target == vroot else 'granulekv'
+    # The December main branch includes a newer SGLang ABI. Keep the
+    # validated vLLM native snapshot and its original tree checks together.
+    baseline = 'HEAD'
+    if target == groot:
+        baseline = '254ed3b6db31b554c97051990c8df4b2df6eb7f1'
     for path, tree in delivery['runtime_trees'][repo].items():
-        assert git(target, 'rev-parse', f'HEAD:{path}').decode().strip() == tree, '运行时代码已变化，先核对版本'
-    subprocess.run(['git', '-C', str(target), 'switch', '-c', 'repro/dense-sparse-baseline'], check=True)
+        assert git(target, 'rev-parse', f'{baseline}:{path}').decode().strip() == tree, '运行时代码已变化，先核对版本'
+    subprocess.run(['git', '-C', str(target), 'switch', '-c', 'repro/dense-sparse-baseline',
+                    baseline], check=True)
 # 不递归拉取子模块：使用本人先前在两个源码 clone 中构建并校验的产物副本。
 for p in runtime:
     assert digest(vroot / p) == hashes[p]

@@ -1,5 +1,10 @@
 Dense / GPU+CPU Sparse reproduction material entry (2026-12-02)
 
+g124 update (2026-12-22): use G124.txt and run_g124.sh for managed sessions.
+Skip the old sudo launchers and the MPS startup instructions on this host.
+For an existing prepared REPRO, only the new launcher is needed. For fresh
+clones use the GranuleKV vLLM snapshot below for building and exporting.
+
 Scope
   These materials supplement the collaborator release branch; runtime algorithms
   are unchanged. Git carries source, launch templates and original reference JSON,
@@ -15,7 +20,7 @@ Isolation
   SSD bindings. SSD/GPU/MPS are shared resources even with separate directories;
   reserve an exclusive experiment interval with the owner before running launchers.
   Launch templates are frozen evidence: do NOT execute launcher_*.sh directly.
-  Only run prepared run_*.sh in your personal REPRO directory.
+  Use granulekv-bench on g124. Legacy run_*.sh are for approved setups elsewhere.
 
 1. Clone/build (no experiments)
   Replace /ABSOLUTE/YOUR_ASSIGNED_DIRECTORY before copying these commands.
@@ -29,9 +34,9 @@ Isolation
   export REPRO="$PERSONAL_ROOT/reproductions/dense_sparse_20261130"
   export PYTHONDONTWRITEBYTECODE=1
   mkdir -p "$PERSONAL_ROOT/src"
-  git clone --depth 1 --single-branch --branch main git@github.com:Xhkkji/GranuleKV.git "$PERSONAL_ROOT/src/GranuleKV"
+  git clone --single-branch --branch main git@github.com:Xhkkji/GranuleKV.git "$PERSONAL_ROOT/src/GranuleKV"
   git clone --depth 1 --single-branch --branch release/granulekv-gpu-cpu git@github.com:Xhkkji/vllm-granulekv.git "$PERSONAL_ROOT/src/vllm-granulekv"
-  git -C "$PERSONAL_ROOT/src/GranuleKV" switch -c repro/dense-sparse-baseline
+  git -C "$PERSONAL_ROOT/src/GranuleKV" switch -c repro/dense-sparse-baseline 254ed3b6db31b554c97051990c8df4b2df6eb7f1
   git -C "$PERSONAL_ROOT/src/vllm-granulekv" switch -c repro/dense-sparse-baseline
   export GPKG="$PERSONAL_ROOT/src/GranuleKV/support/dense_sparse_20261130"
   export VPKG="$PERSONAL_ROOT/src/vllm-granulekv/support/dense_sparse_20261130"
@@ -77,6 +82,10 @@ Isolation
   bash "$REPRO/vllm-granulekv/support/dense_sparse_20261130/build_local.sh" --check
 
 4. Run only after coordinating exclusive SSD/GPU access
+  On g124 stop here and follow G124.txt. For the long runs below replace
+  bash "$REPRO/run_sparse.sh" with granulekv-bench sparse and
+  bash "$REPRO/run_dense.sh" with granulekv-bench dense.
+  The following startup instructions apply only to the legacy launchers.
   Launchers use sudo -n and the already installed BaM/MPS setup. They start a daemon
   and populate SSD KV. Stop on numerical/owner/reference/lifetime errors. Do not
   start a second launcher while the first one is running.
